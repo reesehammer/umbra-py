@@ -65,6 +65,9 @@ the geocoder is busy or unreachable, that same empty result (HTTP 200 on
 `/search` and `/sites`) carries `hint` `no task named X; geocoding was unavailable`.
 A task-name hit is unchanged. The resolved box is cached in-process, including
 on a local `umbra serve`, so the next page does not call Nominatim again.
+The rectangle for a small town or a landmark can also be too small to touch
+any footprint; pad it and pass `bbox`
+([city-list manifest](../replace-crawler.md#reproduce-a-datasets-umbra-scenes-from-a-city-list)).
 
 The index is what Umbra has published, rebuilt weekly. `umbra index info`
 (and `index_stats`) report `built_at` and `end`, the newest plausible

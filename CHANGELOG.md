@@ -239,6 +239,25 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
   walk does not take a permit a geocode or a single item read needs.
 
 ### Docs
+- **Repeat-pass and opposite-look pairs.** [Repeat-imaged sites](docs/find-repeat-sites.md#find-repeat-pass-and-opposite-look-pairs)
+  lists the canonical GEC items of one task through `POST /search` (or
+  `CatalogIndex.search`), reads `sat:orbit_state`,
+  `sar:observation_direction`, and `view:incidence_angle` from each item,
+  drops items missing them, and labels bbox-overlapping pairs OSLS, ODLD,
+  OSLD, or ODLS with Δθ. Orbit and look side are not search filters. On
+  2026-11-27 Centerfield gave 38 items, 36 usable, and 630 pairs. The pairs
+  are metadata candidates; umbra-py does not coregister them.
+- **A scene manifest from a city list.** [Replace your crawler](docs/replace-crawler.md#reproduce-a-datasets-umbra-scenes-from-a-city-list)
+  geocodes place names at one request per second, pads a Nominatim box
+  under 0.05° by 0.08°, searches canonical GEC, keeps Spotlight in Python,
+  and writes `manifest.json` / `manifest.csv` with item IDs, GEC hrefs, the
+  index `built_at`, and the CC BY 4.0 and Umbra copyright lines. It says a
+  live search is not a bit-identical copy of a published dataset.
+  [Limitations](docs/guides/limitations.md) links it from the Nominatim
+  rectangle note.
+- **Datasets built on Umbra open data.** [Used in research](docs/guides/research.md#datasets-built-on-umbra-open-data)
+  adds MOVR-SAR, OpenEarthMap-SAR, BRIGHT, and OpenEarth-OVS44 next to
+  ProSR.
 - **A provider-shaped search against the hosted API.** [Replace your crawler](docs/replace-crawler.md#use-umbra-py-as-a-provider-backend)
   shows a plain `requests` adapter (`bbox`, UTC `datetime`,
   `collections=umbra-open-data`, `product_types=GEC`, `canonical=true`) that
