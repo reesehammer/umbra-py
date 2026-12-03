@@ -150,6 +150,10 @@ def test_href_and_v2_assertions():
     assert canary.is_v2_asset_key("csi_sidd")
     assert canary.is_v2_asset_key("file_json")
     assert not canary.is_v2_asset_key("2026-09-02_UMBRA-07_GEC.tif")
+    assert not canary.is_v2_asset_key("thumbnail")
+    assert canary.is_allowed_search_asset_key("thumbnail")
+    assert canary.is_allowed_search_asset_key("gec")
+    assert not canary.is_allowed_search_asset_key("2026-09-02_UMBRA-07_GEC.tif")
 
     feature = {
         "id": "abc",
@@ -160,13 +164,52 @@ def test_href_and_v2_assertions():
         },
     }
     assert canary.assert_v2_features([feature]) == [href]
+    with_thumbnail = {
+        "id": "abc",
+        "properties": {"umbra-py:asset_schema": 2},
+        "assets": {
+            "gec": {"href": href, "umbra-py:filename": "2026-09-02_GEC.tif"},
+            "thumbnail": {
+                "href": "https://api.umbra-py.space/artifacts/thumbnail/abc.png",
+                "type": "image/png",
+                "roles": ["thumbnail"],
+                "title": "Baked SAR quicklook thumbnail",
+            },
+        },
+    }
+    assert canary.assert_v2_features([with_thumbnail]) == [href]
     broken = {
         "id": "abc",
         "properties": {"umbra-py:asset_schema": 2},
         "assets": {"2026_GEC.tif": {"href": href, "umbra-py:filename": "x.tif"}},
     }
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="asset keys are not v2"):
         canary.assert_v2_features([broken])
+    filename_and_thumbnail = {
+        "id": "abc",
+        "properties": {"umbra-py:asset_schema": 2},
+        "assets": {
+            "2026_GEC.tif": {"href": href, "umbra-py:filename": "x.tif"},
+            "thumbnail": {
+                "href": "https://api.umbra-py.space/artifacts/thumbnail/abc.png",
+                "type": "image/png",
+            },
+        },
+    }
+    with pytest.raises(SystemExit, match="asset keys are not v2"):
+        canary.assert_v2_features([filename_and_thumbnail])
+    thumbnail_only = {
+        "id": "abc",
+        "properties": {"umbra-py:asset_schema": 2},
+        "assets": {
+            "thumbnail": {
+                "href": "https://api.umbra-py.space/artifacts/thumbnail/abc.png",
+                "type": "image/png",
+            }
+        },
+    }
+    with pytest.raises(SystemExit, match="no gec asset"):
+        canary.assert_v2_features([thumbnail_only])
 
 
 def test_snippets_do_not_send_the_smoke_header_themselves():
