@@ -111,6 +111,29 @@ commercial delivery-latency measurement. `umbra serve` passes `created`
 through as `properties.created` and `published` as
 `properties["umbra-py:published"]`.
 
+## Zero scenes is a normal answer
+
+A search that returns nothing is usually the true answer, not a broken query.
+The archive is tasking-driven and published in irregular batches: on the index
+built 2026-11-30, 17,280 scenes from 11,785 unique captures over about 3.9
+years, which is sparse. It does not follow cities. For example, no open scene
+touches the Hermosillo, Mexico box -111.15,28.915,-110.79,29.275, and the
+nearest is about 208 km away (checked 2026-12-02).
+
+Before concluding there is no coverage, check three things:
+
+- **The box.** Pad a town-sized Nominatim box to about 0.08 degrees. The hosted
+  `area=` geocode fallback and `--place` use the raw rectangle and do not pad
+  it (Centerfield, Utah returns 0 raw and 204 scenes padded).
+- **The product.** GEC and SICD are both present for most scenes, so a GEC
+  filter rarely hides a scene that a SICD filter would show.
+- **The index date.** `/healthz` reports `built_at`; the archive grows in
+  batches.
+
+If it is still zero, [Is my area covered?](../quickstart.md#is-my-area-covered)
+finds the nearest open scene. umbra-py cannot task a collect. Umbra's
+commercial archive is separate (`umbra search --token`, see the next section), and other free SAR sources are outside this project.
+
 ## Canopy is the same interface, not a live-verified client
 
 `UmbraCatalog(token=...)` / `umbra search --token` posts to Canopy's STAC

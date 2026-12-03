@@ -597,6 +597,133 @@ Umbra's notice for adapted materials, *SAR-derived data © YEAR Umbra Lab,
 Inc.*, with the acquisition year ([Citing](citing.md)). Keep both when you
 publish tiles made from these scenes.
 
+## Pull a geometry-matched validation set
+
+A simulator, a registration method, or a detector is often checked against
+real scenes that match a stated geometry: one polarization, an incidence
+range, one look side and orbit direction, a small squint. This section lists
+those scenes from the hosted search and writes a manifest with the geometry
+beside each GEC and SICD href. It selects and lists real scenes. It does not
+simulate, register, or validate anything.
+
+Each item carries its geometry as STAC properties. On the index built
+2026-11-30, all 11,783 canonical GEC items had `view:incidence_angle`,
+`view:azimuth`, `umbra:grazing_angle_degrees`, `sar:observation_direction`,
+`sar:instrument_mode`, `sar:polarizations`, `umbra:slant_range_meters`, and
+`sar:resolution_range` / `sar:resolution_azimuth`. `sat:orbit_state` was on
+all but 24, and `umbra:squint_angle_degrees_off_broadside` on 10,333 (87.7%),
+so a squint filter drops the rest.
+
+Which filters run where:
+
+| Filter | Where |
+| --- | --- |
+| `polarizations`, `min_incidence`, `max_incidence`, `max_resolution`, `bbox`, `datetime`, `canonical` | Server side, query parameters on `/search` |
+| orbit direction (`sat:orbit_state`), look side (`sar:observation_direction`), mode (`sar:instrument_mode`) | Client side. A `query` on any of these three properties is HTTP 400, checked 2026-12-02 |
+| squint | Client side. It is not a search property at all |
+
+`umbra:squint_angle_degrees_off_broadside` is the sidecar's ground-plane
+value, not the slant-plane angle in the SICD. If you match a simulated squint
+to the catalog's, pick the definition first
+([Sidecar squint](guides/complex-downstream.md#sidecar-squint)).
+
+```python
+import csv
+import time
+
+import requests
+
+HOST = "https://api.umbra-py.space"
+ATTRIBUTION = "Contains Umbra open data, licensed under CC BY 4.0."
+GEOMETRY = {
+    "incidence_deg": "view:incidence_angle",
+    "grazing_deg": "umbra:grazing_angle_degrees",
+    "view_azimuth_deg": "view:azimuth",
+    "squint_off_broadside_deg": "umbra:squint_angle_degrees_off_broadside",
+    "slant_range_m": "umbra:slant_range_meters",
+    "res_range_m": "sar:resolution_range",
+    "res_azimuth_m": "sar:resolution_azimuth",
+    "look_side": "sar:observation_direction",
+    "orbit": "sat:orbit_state",
+    "mode": "sar:instrument_mode",
+}
+
+session = requests.Session()
+session.headers.update({"User-Agent": "my-validation-set/1.0 (you@example.org)"})
+
+
+def search(**params):
+    params = {"product_types": "GEC", "canonical": "true", "limit": 500, **params}
+    url, features = f"{HOST}/search", []
+    while url:
+        response = session.get(url, params=params, timeout=60)
+        if response.status_code == 429:
+            time.sleep(int(response.headers.get("Retry-After") or 3))
+            continue
+        response.raise_for_status()
+        page = response.json()
+        features.extend(page["features"])
+        url = next((k["href"] for k in page["links"] if k["rel"] == "next"), None)
+        params = None  # the next link already carries the query
+    return features
+
+
+def validation_set(look=None, orbit=None, mode="SPOTLIGHT", max_squint=None, **server_filters):
+    rows = []
+    for feature in search(**server_filters):
+        p = feature["properties"]
+        squint = p.get("umbra:squint_angle_degrees_off_broadside")
+        if mode and p.get("sar:instrument_mode") != mode:
+            continue
+        if look and p.get("sar:observation_direction") != look:
+            continue
+        if orbit and p.get("sat:orbit_state") != orbit:
+            continue
+        if max_squint is not None and (squint is None or abs(squint) > max_squint):
+            continue
+        assets = feature.get("assets") or {}
+        row = {"id": feature["id"], "datetime": p["datetime"]}
+        row.update({name: p.get(key) for name, key in GEOMETRY.items()})
+        row["gec_href"] = (assets.get("gec") or {}).get("href")
+        row["sicd_href"] = (assets.get("sicd") or {}).get("href")
+        row["attribution"] = ATTRIBUTION
+        rows.append(row)
+    return rows
+
+
+rows = validation_set(
+    look="right",
+    orbit="descending",
+    max_squint=15,
+    polarizations="VV",
+    min_incidence=24,
+    max_incidence=50,
+    max_resolution=0.5,
+)
+print(len(rows), "scenes")
+with open("validation_set.csv", "w", newline="") as f:
+    writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+    writer.writeheader()
+    writer.writerows(rows)
+```
+
+Run 2026-12-02 against the hosted API (index built 2026-11-30): 368 scenes,
+acquired 2023-02-17 through 2026-11-29. Re-checking every row of the CSV
+against the five filters passed, and the same filters on
+`CatalogIndex.search` plus the same Python checks returned 368 scenes too.
+The server-side filters returned 3,785 scenes in eight requests of up to 500,
+with no 429; the Python checks kept 368.
+For a bulk pull or an unfiltered archive scan, use the local index instead
+([Hosted API limits](hosted-limits.md)).
+
+A scene's `sicd_href` is the complex product, for a measurement that needs
+more than the 8-bit GEC ([Measure a point target in a
+SICD](guides/complex-downstream.md#measure-a-point-target-in-a-sicd)).
+Keep the line *Contains Umbra open data, licensed under CC BY 4.0.* with the
+manifest ([Citing](citing.md)). Orbit and look side are also how
+[repeat-pass and opposite-look pairs](find-repeat-sites.md#find-repeat-pass-and-opposite-look-pairs)
+are labeled.
+
 ## Download the GEC GeoTIFFs
 
 The searches above name scenes. The file is the `gec` asset: the geocoded

@@ -250,6 +250,24 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
   `convert`, `preflight`, `exceptions` and `umbra convert` docstrings now say
   so. Refusal behavior is unchanged: a product without the metadata still
   refuses. Docstring and comment changes only.
+- **Measure a point target in a SICD.** [Complex SICD/CPHD](docs/guides/complex-downstream.md#measure-a-point-target-in-a-sicd)
+  shows how umbra-py finds and downloads a SICD and sarpy plus numpy measure
+  a point target's peak, -3 dB widths, PSLR, ISLR, and (when the SICD carries
+  `RCSSFPoly`) RCS. It says umbra-py does not read SICD pixels into xarray or
+  measure targets itself, and that the RCS is not validated against a
+  reference reflector. Checked 2026-12-02 on two open SICDs.
+- **A geometry-matched validation set.** [Replace your crawler](docs/replace-crawler.md#pull-a-geometry-matched-validation-set)
+  filters polarization, incidence, and resolution server side and orbit
+  direction, look side, mode, and squint client side (a `query` on
+  `sat:orbit_state`, `sar:observation_direction`, or `sar:instrument_mode` is
+  HTTP 400), and writes a CSV of the geometry and GEC / SICD hrefs. On the
+  2026-11-30 index one filter set gave 368 scenes on both the hosted API and
+  `CatalogIndex`.
+- **Is my area covered?** The [quickstart](docs/quickstart.md#is-my-area-covered)
+  adds a curl, CLI, and Python check with the padding rule and a
+  nearest-open-scene fallback, and
+  [Limitations](docs/guides/limitations.md#zero-scenes-is-a-normal-answer)
+  says an empty result is usually the true answer on a sparse archive.
 - **Repeat-pass and opposite-look pairs.** [Repeat-imaged sites](docs/find-repeat-sites.md#find-repeat-pass-and-opposite-look-pairs)
   lists the canonical GEC items of one task through `POST /search` (or
   `CatalogIndex.search`), reads `sat:orbit_state`,

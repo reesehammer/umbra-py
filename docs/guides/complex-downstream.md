@@ -458,10 +458,188 @@ fastsar.process_cphd(downloaded[0], "scene_SICD.nitf")  # FastSAR writes the SIC
 sicd_to_geocoded_cog("scene_SICD.nitf", "scene_geocoded.tif")  # amplitude only
 ```
 
+## Measure a point target in a SICD
+
+A corner reflector, a transponder, or any bright isolated scatterer can be
+measured in an Umbra SICD: its peak, the -3 dB impulse-response width in
+range and cross-range, the sidelobe ratios, and a radar cross-section. umbra-py
+finds, size-checks, and downloads the SICD (the recipe above). It does not
+read SICD pixels into xarray (`to_xarray` is for GEC rasters), has no
+point-target tool, and does not form or register images. [sarpy](https://github.com/ngageoint/sarpy)
+reads the complex pixels and numpy does the measuring.
+
+Use the SICD, not the GEC. Open GEC is 8-bit and display-scaled with a floor
+at DN 1 ([Limitations](limitations.md#radiometry-on-the-open-archive)), so a
+bright target compresses and its sidelobes cannot be read. Open SICDs range
+from about 0.1 GB to over 20 GB (a sample of 80 canonical SICDs had a median
+near 2 GB), so size-check first.
+
+The program takes the SICD path, finds the brightest pixel (or a `row, col`
+you pass), cuts a 64-pixel chip around the local maximum, zero-pads its
+spectrum 16 times to read sub-pixel positions, and reports:
+
+- `irw_*_m`: the -3 dB width along range and cross-range, in metres, next to
+  the width the SICD states in `Grid.*.ImpRespWid`.
+- `pslr_*_db`: the peak sidelobe ratio, the highest sidelobe outside the first
+  nulls relative to the peak.
+- `islr_*_db`: a one-dimensional integrated sidelobe ratio along the same cut,
+  the power outside the first nulls over the power inside them. It depends on
+  the chip size.
+- `rcs_dbsm`: the pixel's power times the SICD's own `Radiometric.RCSSFPoly`,
+  only when the SICD carries that polynomial (most open SICDs from 2023 onward
+  do; see [Limitations](limitations.md#radiometry-on-the-open-archive)).
+
+The brightest pixel in a scene is often an extended scatterer, not a point
+target. When you know where the reflector is, pass its pixel, or turn its
+latitude and longitude into a pixel with `pixel_at`, which uses the SICD's own
+ground-to-image projection.
+
+```python
+"""Measure a point target in an Umbra SICD: peak, -3 dB width, PSLR, ISLR, RCS.
+
+umbra-py finds and downloads the SICD; sarpy reads it; numpy measures it.
+"""
+
+import sys
+
+import numpy as np
+from sarpy.io.complex.converter import open_complex
+
+HALF = 32  # chip half-width, pixels
+UP = 16  # FFT zero-pad factor for sub-pixel measurement
+
+
+def upsample(chip, up):
+    n0, n1 = chip.shape
+    spec = np.fft.fftshift(np.fft.fft2(chip))
+    padded = np.zeros((n0 * up, n1 * up), complex)
+    s0, s1 = (n0 * up - n0) // 2, (n1 * up - n1) // 2
+    padded[s0 : s0 + n0, s1 : s1 + n1] = spec
+    return np.fft.ifft2(np.fft.ifftshift(padded)) * up * up
+
+
+def width_3db(cut_db, step):
+    """Full width, in the units of `step`, where the main lobe is within 3 dB of the peak."""
+    k = int(np.argmax(cut_db))
+    level = cut_db[k] - 3.0
+    lo = k
+    while lo > 0 and cut_db[lo] > level:
+        lo -= 1
+    hi = k
+    while hi < len(cut_db) - 1 and cut_db[hi] > level:
+        hi += 1
+
+    def crossing(a, b):
+        return a + (level - cut_db[a]) / (cut_db[b] - cut_db[a]) * (b - a)
+
+    return (crossing(hi, hi - 1) - crossing(lo, lo + 1)) * step
+
+
+def main_lobe_edges(cut_db):
+    """Indices of the first null on each side of the peak."""
+    k = int(np.argmax(cut_db))
+    edges = []
+    for sign in (-1, 1):
+        i = k
+        while 0 < i < len(cut_db) - 1 and cut_db[i + sign] < cut_db[i]:
+            i += sign
+        edges.append(i)
+    return edges
+
+
+def pslr_islr_db(cut_db):
+    """Peak sidelobe ratio and 1-D integrated sidelobe ratio of one cut, in dB."""
+    k = int(np.argmax(cut_db))
+    lo, hi = main_lobe_edges(cut_db)
+    power = 10 ** (cut_db / 10)
+    side = np.concatenate([power[:lo], power[hi + 1 :]])
+    if side.size == 0:
+        return np.nan, np.nan
+    pslr = 10 * np.log10(side.max() / power[k])
+    islr = 10 * np.log10(side.sum() / power[lo : hi + 1].sum())
+    return pslr, islr
+
+
+def measure(path, row=None, col=None):
+    reader = open_complex(path)
+    sicd = reader.get_sicds_as_tuple()[0]
+    nr, nc = reader.get_data_size_as_tuple()[0]
+    if row is None:  # brightest pixel of a decimated look at the whole scene
+        step = max(1, max(nr, nc) // 2048)
+        amp = np.abs(reader[0:nr:step, 0:nc:step, 0])
+        r0, c0 = np.unravel_index(np.argmax(amp), amp.shape)
+        row, col = r0 * step, c0 * step
+    r0, c0 = max(0, row - 4), max(0, col - 4)
+    win = np.abs(reader[r0 : min(nr, row + 5), c0 : min(nc, col + 5), 0])
+    dr, dc = np.unravel_index(np.argmax(win), win.shape)
+    row, col = r0 + dr, c0 + dc
+    rs, cs = max(0, row - HALF), max(0, col - HALF)
+    chip = np.asarray(reader[rs : min(nr, row + HALF), cs : min(nc, col + HALF), 0])
+    db = 20 * np.log10(np.abs(upsample(chip, UP)) + 1e-12)
+    pr, pc = np.unravel_index(np.argmax(db), db.shape)
+    pslr_r, islr_r = pslr_islr_db(db[:, pc])
+    pslr_c, islr_c = pslr_islr_db(db[pr, :])
+    out = {
+        "pixel": (int(row), int(col)),
+        "irw_range_m": width_3db(db[:, pc], sicd.Grid.Row.SS / UP),
+        "irw_cross_range_m": width_3db(db[pr, :], sicd.Grid.Col.SS / UP),
+        "pslr_range_db": float(pslr_r),
+        "pslr_cross_range_db": float(pslr_c),
+        "islr_range_db": float(islr_r),
+        "islr_cross_range_db": float(islr_c),
+        "sicd_row_impresp_m": sicd.Grid.Row.ImpRespWid,
+        "sicd_col_impresp_m": sicd.Grid.Col.ImpRespWid,
+    }
+    llh = sicd.project_image_to_ground_geo((float(row), float(col)))
+    out["lat_lon_hae"] = tuple(float(x) for x in llh)
+    rad = sicd.Radiometric
+    if rad is not None and rad.RCSSFPoly is not None:  # absolute RCS only if the SICD says how
+        x = (row - sicd.ImageData.SCPPixel.Row) * sicd.Grid.Row.SS
+        y = (col - sicd.ImageData.SCPPixel.Col) * sicd.Grid.Col.SS
+        peak_power = float(np.abs(chip).max() ** 2)
+        out["rcs_dbsm"] = float(10 * np.log10(rad.RCSSFPoly(x, y) * peak_power))
+    return out
+
+
+def pixel_at(path, lat, lon, hae=None):
+    """Fractional (row, col) of a ground point, from the SICD's own projection."""
+    sicd = open_complex(path).get_sicds_as_tuple()[0]
+    hae = sicd.GeoData.SCP.LLH.HAE if hae is None else hae
+    row, col = sicd.project_ground_to_image_geo([lat, lon, hae])[0]
+    return float(row), float(col)
+
+
+if __name__ == "__main__":
+    for key, value in measure(sys.argv[1]).items():
+        print(f"{key:>22}: {value}")
+```
+
+Checked 2026-12-02 on two open SICDs, `2023-10-25-15-20-01_UMBRA-05` (127 MB)
+and `2023-09-22-01-49-50_UMBRA-04` (192 MB), at a point-like scatterer found
+by screening local maxima whose widths matched the SICD's stated widths:
+
+| SICD | -3 dB width, range / cross-range | SICD states | PSLR, range / cross-range | RCS |
+| --- | --- | --- | --- | --- |
+| `UMBRA-05` pixel (3035, 133) | 1.076 m / 1.428 m | 1.082 m / 1.410 m | -11.7 dB / -13.1 dB | 33.6 dBsm |
+| `UMBRA-04` pixel (1450, 3541) | 0.608 m / 1.051 m | 0.608 m / 1.091 m | -13.3 dB / -9.6 dB | 20.1 dBsm |
+
+A synthetic uniform-spectrum response at 80% of the band measured a 1.109
+pixel width against the exact 1.1075, and a -13.26 dB sidelobe, the textbook
+value for uniform weighting. `pixel_at` on the peak's own latitude and
+longitude returned the peak pixel to within 0.001 pixel. These checks show that the
+code measures a point response correctly. They are not a statistic about
+Umbra's impulse response, and the RCS arithmetic is the SICD's standard use of
+`RCSSFPoly`, not a validation against a reference reflector: an absolute RCS
+is only as good as the metadata behind it. `sarkit.sicd.NitfReader` also
+opens these files if you prefer it to sarpy.
+
 ## After download
 
 - **[sarpy](https://github.com/ngageoint/sarpy)** — reference SICD / CPHD
-  reader.
+  reader. [sarkit](https://github.com/ValkyrieSystems/sarkit) reads SICD too.
+  A point-target measurement with either is
+  [above](#measure-a-point-target-in-a-sicd); calibrated numbers are only as
+  good as the file's `Radiometric` metadata.
 - **GPU backprojection (not in umbra-py).** NVIDIA
   [MatX `sar_bp` / `sarbp`](https://github.com/NVIDIA/MatX/tree/main/examples/sarbp)
   forms an image from CPHD on the GPU after a sarpy-based
