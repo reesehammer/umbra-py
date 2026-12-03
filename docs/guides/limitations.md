@@ -31,15 +31,23 @@ downstream tool — see [Complex products (SICD/CPHD)](complex-downstream.md).
 
 ## Radiometry on the open archive
 
-Umbra's **open** SICDs generally ship without a `Radiometric` block.
+Most of Umbra's **open** SICDs from 2023 onward carry a `Radiometric` block:
+RCS, sigma0, beta0 and gamma0 scale factors and an absolute noise polynomial.
+A minority of early 2023 products do not. In a random sample of 240 canonical
+open SICDs (60 per acquisition year, 2023 to 2026, from the index built
+2026-11-30, read 2026-12-02 with `preflight.sicd_capabilities`), 235 had an
+RCS scale factor and 234 an absolute noise polynomial; the 5 with no scale
+factor at all were all acquired in 2023. Ask the product with `umbra preflight`
+or `sicd_calibration_types` before relying on it. The sample is not a census.
 
 - `--calibrate sigma0|beta0|gamma0|rcs` **refuses** when the product cannot
   support it. It does not invent a scale factor.
 - `--noise-model measured` **refuses** when there is no `ABSOLUTE` `NoisePoly`.
 - `--noise-model estimated` / `estimated-range` infer a floor from the
-  scene's dark tail. The arithmetic is tested on synthetic data. They have
-  **not** been compared to a real product that carries a measured floor
-  (that needs a Canopy scene or equivalent).
+  scene's dark tail. The arithmetic is tested on synthetic data. Open SICDs
+  that state an absolute floor are the product to compare them against
+  (`umbra convert --noise-check`); this page does not report such a
+  comparison.
 
 A published `GEC` is already a geocoded GeoTIFF. Its pixels are relative
 amplitude, not a calibrated backscatter coefficient. Open GEC is 8-bit

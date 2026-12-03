@@ -239,6 +239,17 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
   walk does not take a permit a geocode or a single item read needs.
 
 ### Docs
+- **Open SICDs usually do carry a `Radiometric` block.** The docs and
+  docstrings said open SICDs generally ship without one, so calibration and
+  `--noise-model measured` would usually refuse. In a random sample of 240
+  canonical open SICDs (60 per acquisition year, 2023 to 2026, index built
+  2026-11-30, read 2026-12-02), 235 had an RCS scale factor and 234 an
+  absolute noise polynomial; the 5 with no scale factor were all from 2023.
+  [Limitations](docs/guides/limitations.md#radiometry-on-the-open-archive),
+  the quickstart, the convert and chips references, the README, and the
+  `convert`, `preflight`, `exceptions` and `umbra convert` docstrings now say
+  so. Refusal behavior is unchanged: a product without the metadata still
+  refuses. Docstring and comment changes only.
 - **Repeat-pass and opposite-look pairs.** [Repeat-imaged sites](docs/find-repeat-sites.md#find-repeat-pass-and-opposite-look-pairs)
   lists the canonical GEC items of one task through `POST /search` (or
   `CatalogIndex.search`), reads `sat:orbit_state`,

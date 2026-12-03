@@ -19,9 +19,10 @@ factors so the output is a physical backscatter coefficient (or an absolute
 radar cross-section) rather than relative brightness. It composes with the
 terrain flattening: `rtc_model="facet"` with `calibration="gamma0"` is a
 terrain-flattened gamma-nought product. Ask `sicd_calibration_types()` what a
-given file supports — products that carry no scale factors, which includes most
-of Umbra's open data, raise rather than returning an uncalibrated number that
-looks calibrated.
+given file supports. Most open SICDs from 2023 onward carry the scale factors
+(see [limitations](../guides/limitations.md#radiometry-on-the-open-archive));
+a product that carries none, which includes a minority of early 2023 scenes,
+raises rather than returning an uncalibrated number that looks calibrated.
 
 That refusal — and the matching one for `noise_model="measured"` on a product
 that states no floor — is a
@@ -59,9 +60,10 @@ from: `"measured"` reads the product's own `Radiometric.NoiseLevel` polynomial,
 `"estimated"` infers one constant from the scene's own darkest pixels, and
 `"estimated-range"` infers one per range line and fits it against range so the
 inferred floor follows the swath. The inferred models need no metadata, which is
-the point — most of Umbra's open products carry no `Radiometric` block at all, so
-`"measured"` refuses on exactly the archive this library exists for. Ask
-`sicd_noise_level()` which kind a file declares.
+the point — a product with no `Radiometric` block, or with no absolute noise
+polynomial, has no floor to read, and `"measured"` refuses on it. That is a
+minority of the open archive; most open SICDs from 2023 onward state an
+absolute floor. Ask `sicd_noise_level()` which kind a file declares.
 
 `compare_noise_models()` (`umbra convert --noise-check`) is how those inferences
 get checked. On a product that *does* state an absolute floor there is a truth to

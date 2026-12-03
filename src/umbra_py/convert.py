@@ -70,11 +70,12 @@ slant-plane and perpendicular-to-look area) or ``rcs``, the absolute radar cross
 section in m². Both are power-domain factors, so they compose:
 ``rtc_model="facet"`` with ``calibration="gamma0"`` is a terrain-flattened
 gamma-nought product whose decibels mean the same thing across scenes and dates.
-The calibration is only ever as real as the metadata behind it — Umbra's open
-products generally ship *without* a ``Radiometric`` block, and asking for a
-calibration a product cannot support raises rather than returning a
-plausible-looking number. :func:`sicd_calibration_types` reports what a given
-file supports before you ask for it.
+The calibration is only ever as real as the metadata behind it — most open
+SICDs from 2023 onward carry a ``Radiometric`` block, a minority of early 2023
+products do not, and asking for a calibration a product cannot support raises
+rather than returning a plausible-looking number.
+:func:`sicd_calibration_types` reports what a given file supports before you
+ask for it.
 
 A calibrated pixel is still the sum of the ground's echo *and* the receiver's
 own thermal noise, and over a dark surface — calm water, radar shadow, dry sand
@@ -92,9 +93,9 @@ one describes how the floor varies without saying what it *is*, so asking to
 subtract it is a self-describing error rather than an arbitrary offset.
 :func:`sicd_noise_level` reports which kind (if any) a file carries.
 
-That measured floor is the better number, and most Umbra open products do not
-carry it — they generally ship without a ``Radiometric`` block at all, so the
-correction refused on exactly the archive this library exists for.
+That measured floor is the better number, and most open SICDs from 2023 onward
+carry it. A minority of early 2023 products ship without a ``Radiometric``
+block, and ``"measured"`` refuses on those.
 ``noise_model="estimated"`` (``umbra convert --noise-model estimated``) infers
 the floor from the scene instead: a SAR image's darkest surfaces return
 essentially nothing, so the low tail of its own power distribution *is* the
@@ -517,9 +518,9 @@ _SUBTRACTABLE_NOISE_LEVEL = "ABSOLUTE"
 #:   variation. It is a measurement, and it raises when the product has none.
 #: * ``"estimated"`` derives one constant floor from the scene's own detected
 #:   power (see :func:`_estimate_noise_power`). It needs no metadata, which is
-#:   the point: Umbra's open products generally ship without a ``Radiometric``
-#:   block at all, so ``"measured"`` refuses on exactly the archive this library
-#:   exists for. It is an *inference* from the image and is recorded as one.
+#:   the point: a minority of Umbra's open products (early 2023) ship without a
+#:   ``Radiometric`` block, and ``"measured"`` refuses on those. It is an
+#:   *inference* from the image and is recorded as one.
 #: * ``"estimated-range"`` infers a floor that varies across the swath, by
 #:   reading the same low tail *per range line* and fitting those floors against
 #:   range (see :func:`_estimate_noise_profile`). Same input as ``"estimated"``
@@ -1298,10 +1299,10 @@ def compare_noise_models(
 
     ``noise_model="estimated"`` and ``"estimated-range"`` infer the receiver's
     floor from the scene's own darkest pixels, which is what lets the correction
-    run on Umbra's open archive at all — those products carry no ``Radiometric``
-    block to read a floor from. That is also why the inference was, until this,
-    only ever *argued*: the archive it was built for has no truth to check it
-    against.
+    run on a product that carries no ``Radiometric`` block to read a floor from
+    (a minority of the open archive, early 2023 scenes). That is also why the
+    inference was, until this, only ever *argued*: such a product has no truth
+    to check it against.
 
     A product that does state an ``ABSOLUTE`` noise level has both. This runs the
     inferred models over such a product's pixels and differences each result
@@ -3579,9 +3580,9 @@ def sicd_to_geocoded_cog(
         power — its :data:`NOISE_ESTIMATE_PERCENTILE`-th percentile, on the
         argument that a SAR scene's darkest surfaces (calm water, radar shadow,
         smooth roads) return essentially nothing, so what is recorded there is
-        the receiver. It needs no metadata, which is the whole point: Umbra's
-        open products generally ship without a ``Radiometric`` block, so
-        ``"measured"`` refuses on most of the archive this library exists for.
+        the receiver. It needs no metadata, which is the whole point: most
+        open SICDs from 2023 onward carry a ``Radiometric`` block, but a minority
+        of early 2023 products do not, so ``"measured"`` refuses on those.
         The trade is real and is why the models are named separately — the
         estimate is one scalar, so it cannot follow the swath, and it assumes the
         scene contains dark ground at all (over imagery that is bright everywhere

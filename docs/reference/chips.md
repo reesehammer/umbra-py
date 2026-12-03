@@ -44,7 +44,8 @@ the honest fix where the margin matters is `--noise-model measured`.
 
 Some acquisitions cannot support the measurement at all. Radiometric calibration
 needs the SICD's `Radiometric` scale factors and `--noise-model measured` needs
-its stated noise floor, and Umbra's open products generally carry neither — so a
+its stated noise floor. Most open SICDs from 2023 onward carry both, but a
+minority of early 2023 products carry neither — so a
 batch over a mixed archive used to end on the first product that came up short,
 losing every scene already chipped. The refusal itself is right (an invented
 scale factor is indistinguishable in the output from a measured one), so what it

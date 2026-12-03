@@ -56,9 +56,11 @@ This writes **amplitude** and discards phase. If you need the complex
 pixels, download the SICD and stop — see
 [Complex products (SICD/CPHD)](guides/complex-downstream.md).
 
-Open products generally carry no `Radiometric` block, so `calibration=` and a
-measured noise floor will refuse rather than invent numbers. See
-[limitations](guides/limitations.md).
+Most open SICDs from 2023 onward carry a `Radiometric` block, so
+`calibration=` and a measured noise floor usually work. A minority of early
+2023 products do not, and those refuse rather than invent numbers. Ask the
+product first with `umbra preflight` or `sicd_calibration_types`. See
+[limitations](guides/limitations.md#radiometry-on-the-open-archive).
 
 ## Command line
 
