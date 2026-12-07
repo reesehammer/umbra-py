@@ -31,15 +31,23 @@ downstream tool — see [Complex products (SICD/CPHD)](complex-downstream.md).
 
 ## Radiometry on the open archive
 
-Umbra's **open** SICDs generally ship without a `Radiometric` block.
+Most of Umbra's **open** SICDs from 2023 onward carry a `Radiometric` block:
+RCS, sigma0, beta0 and gamma0 scale factors and an absolute noise polynomial.
+A minority of early 2023 products do not. In a random sample of 240 canonical
+open SICDs (60 per acquisition year, 2023 to 2026, from the index built
+2026-11-30, read 2026-12-02 with `preflight.sicd_capabilities`), 235 had an
+RCS scale factor and 234 an absolute noise polynomial; the 5 with no scale
+factor at all were all acquired in 2023. Ask the product with `umbra preflight`
+or `sicd_calibration_types` before relying on it. The sample is not a census.
 
 - `--calibrate sigma0|beta0|gamma0|rcs` **refuses** when the product cannot
   support it. It does not invent a scale factor.
 - `--noise-model measured` **refuses** when there is no `ABSOLUTE` `NoisePoly`.
 - `--noise-model estimated` / `estimated-range` infer a floor from the
-  scene's dark tail. The arithmetic is tested on synthetic data. They have
-  **not** been compared to a real product that carries a measured floor
-  (that needs a Canopy scene or equivalent).
+  scene's dark tail. The arithmetic is tested on synthetic data. Open SICDs
+  that state an absolute floor are the product to compare them against
+  (`umbra convert --noise-check`); this page does not report such a
+  comparison.
 
 A published `GEC` is already a geocoded GeoTIFF. Its pixels are relative
 amplitude, not a calibrated backscatter coefficient. Open GEC is 8-bit
@@ -65,6 +73,9 @@ the geocoder is busy or unreachable, that same empty result (HTTP 200 on
 `/search` and `/sites`) carries `hint` `no task named X; geocoding was unavailable`.
 A task-name hit is unchanged. The resolved box is cached in-process, including
 on a local `umbra serve`, so the next page does not call Nominatim again.
+The rectangle for a small town or a landmark can also be too small to touch
+any footprint; pad it and pass `bbox`
+([city-list manifest](../replace-crawler.md#reproduce-a-datasets-umbra-scenes-from-a-city-list)).
 
 The index is what Umbra has published, rebuilt weekly. `umbra index info`
 (and `index_stats`) report `built_at` and `end`, the newest plausible
@@ -99,6 +110,29 @@ in the bucket together, weeks after they were acquired. Neither field is a
 commercial delivery-latency measurement. `umbra serve` passes `created`
 through as `properties.created` and `published` as
 `properties["umbra-py:published"]`.
+
+## Zero scenes is a normal answer
+
+A search that returns nothing is usually the true answer, not a broken query.
+The archive is tasking-driven and published in irregular batches: on the index
+built 2026-11-30, 17,280 scenes from 11,785 unique captures over about 3.9
+years, which is sparse. It does not follow cities. For example, no open scene
+touches the Hermosillo, Mexico box -111.15,28.915,-110.79,29.275, and the
+nearest is about 208 km away (checked 2026-12-02).
+
+Before concluding there is no coverage, check three things:
+
+- **The box.** Pad a town-sized Nominatim box to about 0.08 degrees. The hosted
+  `area=` geocode fallback and `--place` use the raw rectangle and do not pad
+  it (Centerfield, Utah returns 0 raw and 204 scenes padded).
+- **The product.** GEC and SICD are both present for most scenes, so a GEC
+  filter rarely hides a scene that a SICD filter would show.
+- **The index date.** `/healthz` reports `built_at`; the archive grows in
+  batches.
+
+If it is still zero, [Is my area covered?](../quickstart.md#is-my-area-covered)
+finds the nearest open scene. umbra-py cannot task a collect. Umbra's
+commercial archive is separate (`umbra search --token`, see the next section), and other free SAR sources are outside this project.
 
 ## Canopy is the same interface, not a live-verified client
 

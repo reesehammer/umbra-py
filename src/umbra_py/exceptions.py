@@ -91,9 +91,10 @@ class UnsupportedMeasurementError(UmbraError, ValueError):
 
     Radiometric calibration needs the SICD's ``Radiometric`` scale-factor
     polynomials, and a ``measured`` noise floor needs its
-    ``Radiometric.NoiseLevel.NoisePoly``. Umbra's open products generally carry
-    neither, so refusing is the whole point: a scaling or a subtraction by an
-    invented number is indistinguishable in the output from a real one. What was
+    ``Radiometric.NoiseLevel.NoisePoly``. A minority of Umbra's open products
+    (early 2023 scenes) carry neither, so refusing is the whole point: a scaling
+    or a subtraction by an invented number is indistinguishable in the output
+    from a real one. What was
     missing was the *name*. The refusal was a bare :class:`ValueError`, so
     nothing could tell "this product cannot support that" apart from "you asked
     for something that is not a calibration", and a batch had no safe way to

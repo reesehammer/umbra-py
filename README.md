@@ -94,9 +94,10 @@ or `umbra change --area Centerfield --out change.png`.
 `to_stack`). Needs `[load]`.
 
 **Convert** a SICD to a north-up **amplitude** COG (`sicd_to_geocoded_cog`,
-`umbra convert`) — phase is discarded. Needs `[convert]`. Open products
-generally have no radiometric metadata, so `--calibrate` / `--noise-model
-measured` refuse rather than invent numbers. See
+`umbra convert`) — phase is discarded. Needs `[convert]`. Most open SICDs
+from 2023 onward carry radiometric metadata; a minority of early 2023 products
+do not, and `--calibrate` / `--noise-model measured` refuse on those rather
+than invent numbers. See
 [limitations](https://umbra-py.space/guides/limitations/) and the
 [complex-product handoff](https://umbra-py.space/guides/complex-downstream/).
 

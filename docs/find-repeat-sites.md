@@ -132,3 +132,186 @@ When `area` is geocoded, the result adds `matched_by` (`geocode`),
 `resolved_place`, and `resolved_bbox`. A name Nominatim does not know, or a
 geocoder that is busy or unreachable, sets `hint` and returns no sites.
 `resolved_area` is the `area` that was tried. A task-name hit adds nothing.
+
+## Find repeat-pass and opposite-look pairs
+
+A site from `find_repeat_sites` or `/sites` is one task. Inside that task,
+two passes can share an orbit direction and look side, or image the same
+ground from the other orbit or the other side. Registration benchmarks
+such as [MOVR-SAR](guides/research.md#movr-sar) sort scene pairs that way. This
+section lists candidate GEC pairs from item metadata and labels them.
+umbra-py does not coregister or register the pairs, form images, or do
+InSAR. GEC is projected onto the WGS 84 ellipsoid, not terrain-corrected, so
+two scenes of the same ground still need a registration step before
+pixel-level comparison.
+
+Each item carries `sat:orbit_state` (`ascending` / `descending`) and
+`sar:observation_direction` (`left` / `right`) in its properties, next to
+`view:incidence_angle`. They are not search filters: a `/search` query on
+either property is HTTP 400, and `CatalogIndex.search` has no argument for
+them. Read them from each result. Not every item has both; drop the ones
+that do not.
+
+| Category | Orbit | Look side | Illumination | Δθ |
+| --- | --- | --- | --- | --- |
+| `OSLS` | same | same | same direction | \|θ1 − θ2\| |
+| `ODLD` | different | different | same direction | \|θ1 − θ2\| |
+| `OSLD` | same | different | opposite | θ1 + θ2 |
+| `ODLS` | different | same | opposite | θ1 + θ2 |
+
+θ is each scene's `view:incidence_angle`, a scene-level value. A pair is kept
+when the intersection of the two bboxes covers at least 20% of the smaller
+scene, the same prescreen the MOVR-SAR paper uses for Umbra. If you are
+assembling a benchmark, the paper also lets each scene join at most one pair
+per category, which cuts near-duplicates.
+
+The program asks the hosted API for every canonical GEC item in the
+Centerfield task (`area`, `product_types`, `canonical` on `POST /search`),
+follows `next`, and waits out `Retry-After` on HTTP 429. The host allows
+120 requests per minute per client, with a burst of 16
+([Hosted API limits](hosted-limits.md)).
+
+```python
+import time
+from collections import Counter
+from itertools import combinations
+
+import requests
+
+SEARCH = "https://api.umbra-py.space/search"
+MIN_OVERLAP = 0.20  # of the smaller scene, as in the MOVR-SAR prescreen
+
+session = requests.Session()
+session.headers.update({"User-Agent": "my-pair-finder/1.0 (you@example.org)"})
+
+
+def collect(area):
+    body = {"area": area, "product_types": ["GEC"], "canonical": True, "limit": 500}
+    features = []
+    while body:
+        response = session.post(SEARCH, json=body, timeout=60)
+        if response.status_code == 429:
+            time.sleep(int(response.headers.get("Retry-After") or 2))
+            continue
+        response.raise_for_status()
+        page = response.json()
+        features.extend(page.get("features", []))
+        body = next(
+            (link.get("body") for link in page.get("links", []) if link.get("rel") == "next"),
+            None,
+        )
+    return features
+
+
+def bbox_area(b):
+    return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+
+
+def overlap_fraction(a, b):
+    inter = (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+    smaller = min(bbox_area(a), bbox_area(b))
+    return bbox_area(inter) / smaller if smaller else 0.0
+
+
+def category(a, b):
+    orbit = "OS" if a["orbit"] == b["orbit"] else "OD"
+    look = "LS" if a["look"] == b["look"] else "LD"
+    return orbit + look
+
+
+def delta_theta(a, b, cat):
+    # Same-direction illumination (OSLS, ODLD): |θ1 − θ2|. Opposite (OSLD, ODLS): θ1 + θ2.
+    if cat in ("OSLS", "ODLD"):
+        return abs(a["inc"] - b["inc"])
+    return a["inc"] + b["inc"]
+
+
+features = collect("Centerfield")
+scenes = []
+for f in features:
+    p = f["properties"]
+    scene = {
+        "id": f["id"],
+        "date": p["datetime"][:10],
+        "orbit": p.get("sat:orbit_state"),
+        "look": p.get("sar:observation_direction"),
+        "inc": p.get("view:incidence_angle"),
+        "bbox": f.get("bbox"),
+        "gec": (f.get("assets") or {}).get("gec", {}).get("href"),
+    }
+    if None in (scene["orbit"], scene["look"], scene["inc"], scene["bbox"]):
+        continue  # drop items missing orbit, look side, incidence, or bbox
+    scenes.append(scene)
+
+pairs = []
+for a, b in combinations(scenes, 2):
+    frac = overlap_fraction(a["bbox"], b["bbox"])
+    if frac >= MIN_OVERLAP:
+        cat = category(a, b)
+        pairs.append((cat, delta_theta(a, b, cat), frac, a, b))
+
+print(f"{len(features)} canonical GEC items, {len(scenes)} with orbit and look side")
+print(dict(Counter((s["orbit"], s["look"]) for s in scenes)))
+print(dict(sorted(Counter(p[0] for p in pairs).items())), "total", len(pairs))
+shown = set()
+for cat, dt, frac, a, b in sorted(pairs, key=lambda p: (p[0], p[1], p[3]["date"])):
+    if cat not in shown:  # one example per category, smallest Δθ first
+        shown.add(cat)
+        print(f"{cat} Δθ={dt:.1f}° overlap={frac:.0%} {a['date']} + {b['date']}")
+```
+
+Run 2026-11-27 against the hosted API (index built 2026-11-23):
+
+```text
+38 canonical GEC items, 36 with orbit and look side
+{('ascending', 'left'): 15, ('descending', 'right'): 6, ('descending', 'left'): 10, ('ascending', 'right'): 5}
+{'ODLD': 140, 'ODLS': 180, 'OSLD': 135, 'OSLS': 175} total 630
+ODLD Δθ=0.0° overlap=100% 2023-06-07 + 2023-07-25
+ODLS Δθ=50.1° overlap=100% 2024-06-04 + 2024-09-10
+OSLD Δθ=58.4° overlap=100% 2024-09-10 + 2025-07-09
+OSLS Δθ=0.0° overlap=100% 2023-07-18 + 2023-07-25
+```
+
+The two dropped Centerfield items have look side and incidence but no
+`sat:orbit_state` in the index. The counts grow as Umbra publishes more
+passes of the task.
+
+Offline, the same items come from the local index.
+`CatalogIndex.from_release()` downloads the weekly snapshot and opens it;
+after `umbra index fetch`, `CatalogIndex()` opens that file without
+downloading again. `CatalogIndex.search` yields `UmbraItem`s; `properties` is the same STAC
+dictionary, `bbox` is the footprint box, and `asset_href("GEC")` is the
+public GEC URL. Then run the same pairing loop over `scenes`.
+
+```python
+from umbra_py import CatalogIndex
+
+with CatalogIndex.from_release() as index:
+    items = list(index.search(area="Centerfield", product_types=["GEC"], canonical=True))
+
+scenes = []
+for item in items:
+    p = item.properties
+    scene = {
+        "id": item.id,
+        "date": p["datetime"][:10],
+        "orbit": p.get("sat:orbit_state"),
+        "look": p.get("sar:observation_direction"),
+        "inc": p.get("view:incidence_angle"),
+        "bbox": item.bbox,
+        "gec": item.asset_href("GEC"),
+    }
+    if None in (scene["orbit"], scene["look"], scene["inc"], scene["bbox"]):
+        continue
+    scenes.append(scene)
+```
+
+On 2026-11-27 this gave the same 38 items, 36 scenes, and 630 pairs on the
+index built 2026-11-23 and on the one built 2026-11-09.
+
+The MCP `search_catalog` and `get_item` cards are compact and do not include
+orbit direction or look side. Use `/search` or `CatalogIndex` for this
+recipe. To fetch the GEC files of the pairs you keep, see
+[Download the GEC GeoTIFFs](replace-crawler.md#download-the-gec-geotiffs).
+Umbra open imagery is CC BY 4.0; keep the line *Contains Umbra open data,
+licensed under CC BY 4.0.* ([Citing](citing.md)).

@@ -1212,8 +1212,8 @@ def convert(
     rather than the scene. Add --subtract-noise to take that floor off first,
     where noise actually adds. By default the floor is the product's own stated
     one; --noise-model estimated infers it from the scene's own darkest pixels
-    instead, which is what works on Umbra's open products, since they generally
-    carry no noise metadata to read, and --noise-model estimated-range infers one
+    instead, which is what works on a product that carries no noise metadata to
+    read (a minority of Umbra's open products), and --noise-model estimated-range infers one
     per range line and fits it against range, so an inferred floor follows the
     swath rather than leaving a gradient the constant one could not. Whichever
     floor ran, the conversion then reports what the subtraction did to this
@@ -2013,9 +2013,10 @@ def preflight(
     """Ask which complex acquisitions can support a measurement, before downloading any.
 
     Radiometric calibration and a measured noise floor both read polynomials out
-    of the SICD's own Radiometric metadata, which Umbra's open products generally
-    do not carry -- so `umbra convert --calibrate` and `umbra chips --calibrate`
-    refuse on them, by design. Terrain flattening (--rtc) reads the collection
+    of the SICD's own Radiometric metadata, which most open products from 2023
+    onward carry and a minority of early 2023 products do not -- so
+    `umbra convert --calibrate` and `umbra chips --calibrate` refuse on those,
+    by design. Terrain flattening (--rtc) reads the collection
     geometry out of the same file's SCPCOA block. Finding out which passes can
     answer used to cost one whole-product download each: a SICD's metadata lives
     inside the NITF.

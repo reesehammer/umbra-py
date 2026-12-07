@@ -4,8 +4,9 @@ Three of ``umbra convert``'s corrections depend on the product describing
 itself: radiometric calibration reads the SICD's ``Radiometric`` scale-factor
 polynomials, ``--noise-model measured`` reads its
 ``Radiometric.NoiseLevel.NoisePoly``, and ``--rtc`` reads the collection
-geometry out of its ``SCPCOA`` block. Umbra's open products generally carry
-neither of the first two, and refusing is the point — a scaling by an invented
+geometry out of its ``SCPCOA`` block. Most open SICDs from 2023 onward carry
+both of the first two, a minority of early 2023 products carry neither, and
+refusing on those is the point — a scaling by an invented
 number is indistinguishable in the output from a measured one. The third is
 usually present, which is what makes it worth asking about rather than
 assuming: the run it refuses is the expensive one (a DEM fetch and a warp on top
@@ -18,7 +19,7 @@ the reader opens, so an uncalibratable product costs its header rather than a
 whole complex read). What it could not make cheap is the *discovery*: a SICD's
 metadata lives inside the NITF, so finding out still meant one whole-product
 download per acquisition. Over a site's twenty passes that is tens of gigabytes
-spent to learn that none of them can be calibrated.
+spent to learn which of them can be calibrated.
 
 This module answers the same question over the wire. A NITF states its own
 layout in a fixed-width file header, so the SICD XML — a data extension segment

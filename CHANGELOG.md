@@ -239,6 +239,62 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
   walk does not take a permit a geocode or a single item read needs.
 
 ### Docs
+- **Open SICDs usually do carry a `Radiometric` block.** The docs and
+  docstrings said open SICDs generally ship without one, so calibration and
+  `--noise-model measured` would usually refuse. In a random sample of 240
+  canonical open SICDs (60 per acquisition year, 2023 to 2026, index built
+  2026-11-30, read 2026-12-02), 235 had an RCS scale factor and 234 an
+  absolute noise polynomial; the 5 with no scale factor were all from 2023.
+  [Limitations](docs/guides/limitations.md#radiometry-on-the-open-archive),
+  the quickstart, the convert and chips references, the README, and the
+  `convert`, `preflight`, `exceptions` and `umbra convert` docstrings now say
+  so. Refusal behavior is unchanged: a product without the metadata still
+  refuses. Docstring and comment changes only.
+- **SICD to native-grid intensity.** [Complex SICD/CPHD](docs/guides/complex-downstream.md#sicd-to-native-grid-intensity-for-flowt-and-similar-models)
+  shows how umbra-py finds and downloads a SICD and a short sarpy snippet
+  writes float32 `|z|^2` on the native grid as a `.npy`, the input
+  [flowt-despeckler](https://github.com/W-H-Mitchell/flowt-despeckler)
+  wants. It says `umbra convert` and `sicd_to_amplitude_geotiff` are the
+  wrong path, and that umbra-py does not despeckle or load SICD pixels into
+  xarray. [Used in research](docs/guides/research.md#flowt) contrasts this
+  with the ProSR amplitude path.
+- **Measure a point target in a SICD.** [Complex SICD/CPHD](docs/guides/complex-downstream.md#measure-a-point-target-in-a-sicd)
+  shows how umbra-py finds and downloads a SICD and sarpy plus numpy measure
+  a point target's peak, -3 dB widths, PSLR, ISLR, and (when the SICD carries
+  `RCSSFPoly`) RCS. It says umbra-py does not read SICD pixels into xarray or
+  measure targets itself, and that the RCS is not validated against a
+  reference reflector. Checked 2026-12-02 on two open SICDs.
+- **A geometry-matched validation set.** [Replace your crawler](docs/replace-crawler.md#pull-a-geometry-matched-validation-set)
+  filters polarization, incidence, and resolution server side and orbit
+  direction, look side, mode, and squint client side (a `query` on
+  `sat:orbit_state`, `sar:observation_direction`, or `sar:instrument_mode` is
+  HTTP 400), and writes a CSV of the geometry and GEC / SICD hrefs. On the
+  2026-11-30 index one filter set gave 368 scenes on both the hosted API and
+  `CatalogIndex`.
+- **Is my area covered?** The [quickstart](docs/quickstart.md#is-my-area-covered)
+  adds a curl, CLI, and Python check with the padding rule and a
+  nearest-open-scene fallback, and
+  [Limitations](docs/guides/limitations.md#zero-scenes-is-a-normal-answer)
+  says an empty result is usually the true answer on a sparse archive.
+- **Repeat-pass and opposite-look pairs.** [Repeat-imaged sites](docs/find-repeat-sites.md#find-repeat-pass-and-opposite-look-pairs)
+  lists the canonical GEC items of one task through `POST /search` (or
+  `CatalogIndex.search`), reads `sat:orbit_state`,
+  `sar:observation_direction`, and `view:incidence_angle` from each item,
+  drops items missing them, and labels bbox-overlapping pairs OSLS, ODLD,
+  OSLD, or ODLS with Δθ. Orbit and look side are not search filters. On
+  2026-11-27 Centerfield gave 38 items, 36 usable, and 630 pairs. The pairs
+  are metadata candidates; umbra-py does not coregister them.
+- **A scene manifest from a city list.** [Replace your crawler](docs/replace-crawler.md#reproduce-a-datasets-umbra-scenes-from-a-city-list)
+  geocodes place names at one request per second, pads a Nominatim box
+  under 0.05° by 0.08°, searches canonical GEC, keeps Spotlight in Python,
+  and writes `manifest.json` / `manifest.csv` with item IDs, GEC hrefs, the
+  index `built_at`, and the CC BY 4.0 and Umbra copyright lines. It says a
+  live search is not a bit-identical copy of a published dataset.
+  [Limitations](docs/guides/limitations.md) links it from the Nominatim
+  rectangle note.
+- **Datasets built on Umbra open data.** [Used in research](docs/guides/research.md#datasets-built-on-umbra-open-data)
+  adds MOVR-SAR, OpenEarthMap-SAR, BRIGHT, and OpenEarth-OVS44 next to
+  ProSR.
 - **A provider-shaped search against the hosted API.** [Replace your crawler](docs/replace-crawler.md#use-umbra-py-as-a-provider-backend)
   shows a plain `requests` adapter (`bbox`, UTC `datetime`,
   `collections=umbra-open-data`, `product_types=GEC`, `canonical=true`) that

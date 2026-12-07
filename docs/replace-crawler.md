@@ -438,6 +438,292 @@ with CatalogIndex.from_release() as index:
         download_item(item, dest_dir="gec", assets=["GEC"])
 ```
 
+## Reproduce a dataset's Umbra scenes from a city list
+
+Some datasets built on Umbra open data list their cities or regions but not
+their scene IDs ([Used in research](guides/research.md#datasets-built-on-umbra-open-data)).
+This program turns a list of place names into a manifest of the canonical
+GEC Spotlight scenes over each place: item ID, acquisition time, public GEC
+href, and the two attribution lines. If the dataset publishes scene IDs or
+footprints, use those instead and skip the geocoding.
+
+A manifest from a live search is not a bit-identical reconstruction of a
+published dataset. The index grows every week, the paper's date window may
+be narrower, and a city box is not the authors' crop. Record which filter
+you used and the index `built_at` (the program reads it from `/healthz`).
+Pin `datetime` once the dataset states a window. umbra-py lists and
+downloads the scenes. It does not register optical imagery to SAR or form
+images.
+
+Steps:
+
+1. Geocode each name with `geocode_place`, which asks OpenStreetMap
+   Nominatim for the place's bounding box. Nominatim's
+   [usage policy](https://operations.osmfoundation.org/policies/nominatim/)
+   asks for an identifying `User-Agent` and at most one request per second,
+   so the program sends its own `User-Agent` and sleeps a second after each
+   name. For a long list, geocode once and keep the boxes.
+2. Pad a small box. Nominatim's rectangle for a town, an airport, or a
+   landmark can be a few hundredths of a degree across and miss every
+   footprint. The program pads 0.08° on every side when either side is under
+   0.05°. The hosted `area=` geocode fallback and `umbra search --place` use
+   the raw box and do not pad. When you know the Umbra task name, `area=` with
+   that name is the tighter search (`area=Centerfield` is the 38 collects of
+   that task).
+3. Search with `product_types=["GEC"]` and `canonical=true`, which keeps one
+   copy of a republished collect
+   ([One copy of a republished collect](#one-copy-of-a-republished-collect)).
+4. Keep `sar:instrument_mode == "SPOTLIGHT"` in Python. It is not a search
+   filter; a `query` on `sar:instrument_mode` is HTTP 400. Polarization is a
+   server-side filter (`polarizations`) if the dataset is VV- or HH-only.
+5. Write `manifest.json` and `manifest.csv`, then fetch the hrefs with
+   [Download the GEC GeoTIFFs](#download-the-gec-geotiffs).
+
+```python
+import csv
+import json
+import time
+
+import requests
+
+from umbra_py import ATTRIBUTION, geocode_place
+
+HOST = "https://api.umbra-py.space"
+MIN_SIDE = 0.05  # degrees; Nominatim boxes for towns and landmarks can be tiny
+PAD = 0.08  # degrees added on every side of a small box
+
+CITIES = [
+    "Centerfield, Utah, USA",
+    "Los Angeles, California, USA",
+    "Nice, France",
+    "Haneda, Japan",
+]
+
+session = requests.Session()
+session.headers.update({"User-Agent": "my-dataset-manifest/1.0 (you@example.org)"})
+
+
+def pad_if_small(bbox):
+    west, south, east, north = bbox
+    if min(east - west, north - south) < MIN_SIDE:
+        return (west - PAD, south - PAD, east + PAD, north + PAD)
+    return bbox
+
+
+def search(bbox):
+    body = {"bbox": list(bbox), "product_types": ["GEC"], "canonical": True, "limit": 500}
+    features = []
+    while body:
+        response = session.post(f"{HOST}/search", json=body, timeout=60)
+        if response.status_code == 429:
+            time.sleep(int(response.headers.get("Retry-After") or 2))
+            continue
+        response.raise_for_status()
+        page = response.json()
+        features.extend(page.get("features", []))
+        body = next(
+            (link.get("body") for link in page.get("links", []) if link.get("rel") == "next"),
+            None,
+        )
+    return features
+
+
+built_at = session.get(f"{HOST}/healthz", timeout=30).json().get("built_at")
+rows = []
+for city in CITIES:
+    bbox, label = geocode_place(city, session=session)
+    time.sleep(1)  # Nominatim usage policy: at most one request per second
+    padded = pad_if_small(bbox)
+    for feature in search(padded):
+        p = feature["properties"]
+        if (p.get("sar:instrument_mode") or "").upper() != "SPOTLIGHT":
+            continue
+        rows.append(
+            {
+                "city": city,
+                "resolved_place": label,
+                "search_bbox": ",".join(f"{v:.4f}" for v in padded),
+                "id": feature["id"],
+                "datetime": p["datetime"],
+                "gec_href": (feature.get("assets") or {}).get("gec", {}).get("href"),
+                "attribution": ATTRIBUTION,
+                "copyright": f"SAR-derived data © {p['datetime'][:4]} Umbra Lab, Inc.",
+            }
+        )
+
+manifest = {"source": f"{HOST}/search", "index_built_at": built_at, "scenes": rows}
+with open("manifest.json", "w") as f:
+    json.dump(manifest, f, indent=2, ensure_ascii=False)
+with open("manifest.csv", "w", newline="", encoding="utf-8") as f:
+    writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+    writer.writeheader()
+    writer.writerows(rows)
+
+for city in CITIES:
+    print(city, sum(row["city"] == city for row in rows))
+print(len(rows), "Spotlight GEC scenes; index built", built_at)
+```
+
+Run 2026-11-27 against the hosted API (index built 2026-11-23), with four
+places from the OpenEarthMap-SAR map as a stand-in list (OpenEarth-OVS44 has
+not published its 40 cities):
+
+| Place | Nominatim box | Padded | Canonical GEC Spotlight scenes |
+| --- | --- | --- | ---: |
+| Centerfield, Utah, USA | 0.025° × 0.021° | yes | 204 (0 unpadded) |
+| Los Angeles, California, USA | 0.513° × 0.678° | no | 128 (129 GEC, 1 Stripmap dropped) |
+| Nice, France | 0.142° × 0.115° | no | 1 |
+| Haneda, Japan | 0.013° × 0.009° | yes | 30 |
+
+363 scenes in total, acquired 2023-02-17 through 2026-11-17. The padded
+Centerfield box returns the 38 collects of the Centerfield task plus
+`sar-data/task-data/` collects whose footprints overlap the same ground.
+The same boxes on `CatalogIndex.search` gave 204, 128, 1, and 30 on the index
+built 2026-11-23, and 204, 126, 1, and 28 on the one built 2026-11-09.
+
+Offline, replace `search` with `CatalogIndex.from_release()` (or
+`CatalogIndex()` after `umbra index fetch`) and
+`index.search(bbox=padded, product_types=["GEC"], canonical=True)`. Each
+`UmbraItem` has `id`, `properties`, `instrument_mode`, and
+`asset_href("GEC")`. That search does not call the host. Geocoding still
+calls Nominatim.
+
+`umbra search` has no canonical flag, so `umbra search --local --area
+Centerfield --product GEC` lists every published copy of a republished
+collect. Use the Python search for a manifest.
+
+Each row carries *Contains Umbra open data, licensed under CC BY 4.0.* and
+Umbra's notice for adapted materials, *SAR-derived data © YEAR Umbra Lab,
+Inc.*, with the acquisition year ([Citing](citing.md)). Keep both when you
+publish tiles made from these scenes.
+
+## Pull a geometry-matched validation set
+
+A simulator, a registration method, or a detector is often checked against
+real scenes that match a stated geometry: one polarization, an incidence
+range, one look side and orbit direction, a small squint. This section lists
+those scenes from the hosted search and writes a manifest with the geometry
+beside each GEC and SICD href. It selects and lists real scenes. It does not
+simulate, register, or validate anything.
+
+Each item carries its geometry as STAC properties. On the index built
+2026-11-30, all 11,783 canonical GEC items had `view:incidence_angle`,
+`view:azimuth`, `umbra:grazing_angle_degrees`, `sar:observation_direction`,
+`sar:instrument_mode`, `sar:polarizations`, `umbra:slant_range_meters`, and
+`sar:resolution_range` / `sar:resolution_azimuth`. `sat:orbit_state` was on
+all but 24, and `umbra:squint_angle_degrees_off_broadside` on 10,333 (87.7%),
+so a squint filter drops the rest.
+
+Which filters run where:
+
+| Filter | Where |
+| --- | --- |
+| `polarizations`, `min_incidence`, `max_incidence`, `max_resolution`, `bbox`, `datetime`, `canonical` | Server side, query parameters on `/search` |
+| orbit direction (`sat:orbit_state`), look side (`sar:observation_direction`), mode (`sar:instrument_mode`) | Client side. A `query` on any of these three properties is HTTP 400, checked 2026-12-02 |
+| squint | Client side. It is not a search property at all |
+
+`umbra:squint_angle_degrees_off_broadside` is the sidecar's ground-plane
+value, not the slant-plane angle in the SICD. If you match a simulated squint
+to the catalog's, pick the definition first
+([Sidecar squint](guides/complex-downstream.md#sidecar-squint)).
+
+```python
+import csv
+import time
+
+import requests
+
+HOST = "https://api.umbra-py.space"
+ATTRIBUTION = "Contains Umbra open data, licensed under CC BY 4.0."
+GEOMETRY = {
+    "incidence_deg": "view:incidence_angle",
+    "grazing_deg": "umbra:grazing_angle_degrees",
+    "view_azimuth_deg": "view:azimuth",
+    "squint_off_broadside_deg": "umbra:squint_angle_degrees_off_broadside",
+    "slant_range_m": "umbra:slant_range_meters",
+    "res_range_m": "sar:resolution_range",
+    "res_azimuth_m": "sar:resolution_azimuth",
+    "look_side": "sar:observation_direction",
+    "orbit": "sat:orbit_state",
+    "mode": "sar:instrument_mode",
+}
+
+session = requests.Session()
+session.headers.update({"User-Agent": "my-validation-set/1.0 (you@example.org)"})
+
+
+def search(**params):
+    params = {"product_types": "GEC", "canonical": "true", "limit": 500, **params}
+    url, features = f"{HOST}/search", []
+    while url:
+        response = session.get(url, params=params, timeout=60)
+        if response.status_code == 429:
+            time.sleep(int(response.headers.get("Retry-After") or 3))
+            continue
+        response.raise_for_status()
+        page = response.json()
+        features.extend(page["features"])
+        url = next((k["href"] for k in page["links"] if k["rel"] == "next"), None)
+        params = None  # the next link already carries the query
+    return features
+
+
+def validation_set(look=None, orbit=None, mode="SPOTLIGHT", max_squint=None, **server_filters):
+    rows = []
+    for feature in search(**server_filters):
+        p = feature["properties"]
+        squint = p.get("umbra:squint_angle_degrees_off_broadside")
+        if mode and p.get("sar:instrument_mode") != mode:
+            continue
+        if look and p.get("sar:observation_direction") != look:
+            continue
+        if orbit and p.get("sat:orbit_state") != orbit:
+            continue
+        if max_squint is not None and (squint is None or abs(squint) > max_squint):
+            continue
+        assets = feature.get("assets") or {}
+        row = {"id": feature["id"], "datetime": p["datetime"]}
+        row.update({name: p.get(key) for name, key in GEOMETRY.items()})
+        row["gec_href"] = (assets.get("gec") or {}).get("href")
+        row["sicd_href"] = (assets.get("sicd") or {}).get("href")
+        row["attribution"] = ATTRIBUTION
+        rows.append(row)
+    return rows
+
+
+rows = validation_set(
+    look="right",
+    orbit="descending",
+    max_squint=15,
+    polarizations="VV",
+    min_incidence=24,
+    max_incidence=50,
+    max_resolution=0.5,
+)
+print(len(rows), "scenes")
+with open("validation_set.csv", "w", newline="") as f:
+    writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+    writer.writeheader()
+    writer.writerows(rows)
+```
+
+Run 2026-12-02 against the hosted API (index built 2026-11-30): 368 scenes,
+acquired 2023-02-17 through 2026-11-29. Re-checking every row of the CSV
+against the five filters passed, and the same filters on
+`CatalogIndex.search` plus the same Python checks returned 368 scenes too.
+The server-side filters returned 3,785 scenes in eight requests of up to 500,
+with no 429; the Python checks kept 368.
+For a bulk pull or an unfiltered archive scan, use the local index instead
+([Hosted API limits](hosted-limits.md)).
+
+A scene's `sicd_href` is the complex product, for a measurement that needs
+more than the 8-bit GEC ([Measure a point target in a
+SICD](guides/complex-downstream.md#measure-a-point-target-in-a-sicd)).
+Keep the line *Contains Umbra open data, licensed under CC BY 4.0.* with the
+manifest ([Citing](citing.md)). Orbit and look side are also how
+[repeat-pass and opposite-look pairs](find-repeat-sites.md#find-repeat-pass-and-opposite-look-pairs)
+are labeled.
+
 ## Download the GEC GeoTIFFs
 
 The searches above name scenes. The file is the `gec` asset: the geocoded

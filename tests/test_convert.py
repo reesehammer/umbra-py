@@ -104,8 +104,9 @@ class _FakeSicd:
         self.SCPCOA = self._SCPCOA(incidence, azimuth)
         self.Grid = self._Grid(row_ss, col_ss)
         self.ImageData = self._ImageData(scp_row, scp_col, first_row, first_col)
-        # Umbra's open products generally ship *without* a Radiometric block, so
-        # "no calibration available" is the default a fake scene stands for.
+        # A minority of Umbra's open products (early 2023) ship without a
+        # Radiometric block; "no calibration available" is the default a fake
+        # scene stands for.
         self.Radiometric = radiometric
 
     def project_image_to_ground_geo(
@@ -2393,9 +2394,9 @@ def test_cli_convert_subtract_noise_unavailable_is_a_clean_error(tmp_path, monke
 # --------------------------------------------------------------------------- #
 # The estimated noise floor (``noise_model="estimated"``).
 #
-# The measured floor is the better number and Umbra's open products do not carry
-# it -- they generally ship with no Radiometric block at all -- so the
-# correction refused on exactly the archive this library exists for. These tests
+# The measured floor is the better number; a minority of Umbra's open products
+# (early 2023) carry no Radiometric block, so the measured correction refuses on
+# those. These tests
 # pin the estimator's arithmetic, the two ways it can be asked for something it
 # cannot do, and the part that keeps it honest: an inferred floor is recorded,
 # reported and refused as a *different* thing from a measured one.
