@@ -14,6 +14,7 @@ needs no session id. The body is either a JSON-RPC object or an SSE
 from __future__ import annotations
 
 import json
+import os
 import time
 import urllib.error
 import urllib.request
@@ -95,9 +96,12 @@ def list_tool_names(
     """POST ``tools/list`` once and return the tool names."""
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).encode()
     headers = dict(_HEADERS)
-    from .api_keys import hosted_auth_headers
-
-    headers.update(hosted_auth_headers())
+    # healthz.yml runs this file as a script, so it cannot import the package.
+    # Same rule as hosted_auth_headers: umbra_ prefix, at most 200 characters,
+    # no whitespace. Anything else sends no Authorization header.
+    token = os.environ.get("UMBRA_API_KEY", "").strip()
+    if token.startswith("umbra_") and len(token) <= 200 and not any(ch.isspace() for ch in token):
+        headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, data=body, method="POST", headers=headers)
     try:
         with opener(request, timeout=timeout) as response:

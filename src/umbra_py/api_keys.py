@@ -249,17 +249,6 @@ class ApiKeyRecord:
     def key_id(self) -> str:
         return key_id_for(self.digest)
 
-    def public_row(self) -> dict[str, Any]:
-        """Email, created date, status fields, and the optional text. No hash."""
-        return {
-            "email": self.email,
-            "created_at": self.created_at,
-            "revoked": self.revoked,
-            "name": self.name,
-            "organization": self.organization,
-            "intended_use": self.intended_use,
-        }
-
 
 @dataclass(frozen=True)
 class KeyAuth:
