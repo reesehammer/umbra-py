@@ -20,6 +20,22 @@ chips. ProSR tiled **slant-range** SLC amplitude (not map geometry) —
 warps into ground-range and is a different product. GEC chips are the fast
 smoke stand-in, not a ProSR-equivalent training tensor.
 
+## flowt
+
+[flowt-despeckler](https://github.com/W-H-Mitchell/flowt-despeckler)
+(Hamish Mitchell, MIT, 2026; MIT License) is a flow-matching despeckler
+trained on open Capella and Umbra spotlight and tested on Umbra Panama and
+Kourou. It wants a native-grid single-look intensity array (`|SLC|^2`), not
+GEC and not a geocoded or multilooked product. umbra-py does not despeckle
+and does not wrap flowt. It covers the data path: find and download the
+SICD, then a short sarpy snippet writes the float32 `.npy`
+([SICD to native-grid intensity](complex-downstream.md#sicd-to-native-grid-intensity-for-flowt-and-similar-models)).
+This is a different tensor from the ProSR path on this page, which writes
+slant-plane **amplitude** (`sicd_to_amplitude_geotiff` / `umbra convert
+--slant-plane`). The open archive has named Melbourne, Panama, and Kourou
+SICD campaigns; no scene ids are published, so those stacks are not claimed
+to be the training or test set.
+
 ## Datasets built on Umbra open data
 
 These are independent datasets whose SAR comes, in whole or in part, from
