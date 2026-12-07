@@ -72,6 +72,11 @@ parquet is rebuilt) in the Parquet file metadata under `stac-geoparquet` →
 | `stac_metadata` | `*_STAC-METADATA.json` |
 | `di_gif` | `*_DI-GIF.gif` |
 
+On the hosted API, items with a baked preview also include
+`assets.thumbnail` (a PNG at `/artifacts/thumbnail/{id}.png`). That key is
+not a product file and is not in the table. An item with no bake has no
+thumbnail asset.
+
 The API already serves these keys: `/search` rewrites an older index row on
 the way out. The `umbra-open-data.parquet` asset currently on `catalog-index`
 is still the previous export. Its `assets` column is a struct with one field

@@ -46,6 +46,10 @@ V2_BASE_KEYS = (
     "stac_metadata",
     "di_gif",
 )
+# Hosted ``umbra serve --public`` stamps this key on items that have a baked
+# preview (``GET /artifacts/thumbnail/{id}.png``). It is not a product key
+# and is not in ``ASSET_KEYS``.
+HOSTED_EXTRA_KEYS = frozenset({"thumbnail"})
 _COLLISION = re.compile(r"^(?P<base>.+)_(?P<n>[0-9]+)$")
 
 
@@ -99,6 +103,11 @@ def is_v2_asset_key(key: str) -> bool:
     return base.startswith("file_") and base.removeprefix("file_").isalnum()
 
 
+def is_allowed_search_asset_key(key: str) -> bool:
+    """A schema-v2 product key, or a key the hosted API may attach."""
+    return is_v2_asset_key(key) or key in HOSTED_EXTRA_KEYS
+
+
 def assert_v2_features(features: list[dict]) -> list[str]:
     """Require schema v2, a ``gec`` asset, and its filename and href."""
     if not features:
@@ -109,7 +118,7 @@ def assert_v2_features(features: list[dict]) -> list[str]:
         if version != 2:
             raise SystemExit(f"feature {feature.get('id')}: umbra-py:asset_schema is {version!r}")
         assets = feature.get("assets") or {}
-        unknown = [key for key in assets if not is_v2_asset_key(str(key))]
+        unknown = [key for key in assets if not is_allowed_search_asset_key(str(key))]
         if unknown:
             raise SystemExit(f"feature {feature.get('id')}: asset keys are not v2: {unknown}")
         gec = assets.get("gec")

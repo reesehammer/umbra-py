@@ -10,6 +10,12 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
 ## [Unreleased]
 
 ### Fixed
+- The replace-crawler canary accepts `assets.thumbnail` on hosted search
+  results. From 2026-11-12 the daily check failed because items in the Nepal
+  GEC example that have a baked preview also carry that key, which is not a
+  product file and is not in the v2 product-key list. The snippets already
+  printed valid `assets.gec.href` values. Filename-style v1 keys, a missing
+  `gec` asset, and an empty result still fail the check.
 - The docs home panel shows `counting_since` in Pacific time, so `2026-11-21T00:24:29Z` reads Nov 20, 2026 on the search total and the top-places heading.
 
 ### Added
