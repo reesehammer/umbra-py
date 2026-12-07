@@ -250,6 +250,14 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
   `convert`, `preflight`, `exceptions` and `umbra convert` docstrings now say
   so. Refusal behavior is unchanged: a product without the metadata still
   refuses. Docstring and comment changes only.
+- **SICD to native-grid intensity.** [Complex SICD/CPHD](docs/guides/complex-downstream.md#sicd-to-native-grid-intensity-for-flowt-and-similar-models)
+  shows how umbra-py finds and downloads a SICD and a short sarpy snippet
+  writes float32 `|z|^2` on the native grid as a `.npy`, the input
+  [flowt-despeckler](https://github.com/W-H-Mitchell/flowt-despeckler)
+  wants. It says `umbra convert` and `sicd_to_amplitude_geotiff` are the
+  wrong path, and that umbra-py does not despeckle or load SICD pixels into
+  xarray. [Used in research](docs/guides/research.md#flowt) contrasts this
+  with the ProSR amplitude path.
 - **Measure a point target in a SICD.** [Complex SICD/CPHD](docs/guides/complex-downstream.md#measure-a-point-target-in-a-sicd)
   shows how umbra-py finds and downloads a SICD and sarpy plus numpy measure
   a point target's peak, -3 dB widths, PSLR, ISLR, and (when the SICD carries

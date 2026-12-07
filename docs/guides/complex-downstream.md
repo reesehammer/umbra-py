@@ -633,13 +633,151 @@ Umbra's impulse response, and the RCS arithmetic is the SICD's standard use of
 is only as good as the metadata behind it. `sarkit.sicd.NitfReader` also
 opens these files if you prefer it to sarpy.
 
+## SICD to native-grid intensity (for flowt and similar models)
+
+Some despecklers and other single-look models want linear intensity
+(`|SLC|^2`) on the product's own slant-plane grid, as a float32 `.npy`.
+[flowt-despeckler](https://github.com/W-H-Mitchell/flowt-despeckler)
+(MIT License) is one of them. It rejects Umbra GEC, any geocoded or
+multilooked product, amplitude, and dB. umbra-py finds, size-checks, and
+downloads the SICD (the recipe above). It does not read SICD pixels into
+xarray (`to_xarray` is for GEC rasters), has no intensity-`.npy` writer,
+and does not despeckle. [sarpy](https://github.com/ngageoint/sarpy) reads
+the complex pixels and numpy writes `|z|^2`.
+
+Do not run `umbra convert` or `sicd_to_geocoded_cog` first: those geocode
+and write amplitude, which correlates the speckle. `sicd_to_amplitude_geotiff`
+/ `umbra convert --slant-plane` stay in the slant plane, but they write
+`|z|` or dB, not `|z|^2`, and the file is a GeoTIFF, not the `.npy` the
+loader reads. Open GEC is 8-bit, display-scaled, and resampled
+([Limitations](limitations.md#radiometry-on-the-open-archive)).
+
+The open archive has named spotlight SICD campaigns at Melbourne
+(Australia, not Melbourne, Florida, which has no open scenes), Panama, and
+Kourou. `area=Melbourne` matches the task folder; `area=Melbourne, Florida`
+is a geocode and returns nothing. A bbox around the same ground can include
+later UUID collects, some of them 2-look. When `sar:looks_azimuth` is
+present and greater than 1, skip the item: flowt treats every input as one
+look. Legacy sidecars often omit the field; treat a missing value as
+probably single-look, and check a flat patch if it matters. No published
+scene ids, so these named stacks are not claimed to be the scenes used to
+train or test the model. Open SICDs can be large (named Melbourne and
+Kourou samples were under 1 GB; some Panama City SICDs exceeded 10 GB), so
+size-check first.
+
+```bash
+# Named campaign. This is not Melbourne, Florida (0 scenes).
+curl -sG https://api.umbra-py.space/search \
+  --data-urlencode "area=Melbourne" \
+  --data-urlencode "product_types=SICD" --data-urlencode "canonical=true" \
+  --data-urlencode "limit=5"
+
+# CLI, after umbra index fetch
+umbra search --local --area Melbourne --product SICD --limit 5
+umbra download <item-url> --asset SICD --dest ./sicd --max-bytes 2000000000
+```
+
+```python
+import requests
+from umbra_py import CatalogIndex
+
+session = requests.Session()
+session.headers.update({"User-Agent": "my-intensity-prep/1.0 (you@example.org)"})
+
+# After `umbra index fetch`, CatalogIndex() opens the local snapshot.
+# CatalogIndex.from_release() downloads that snapshot first.
+with CatalogIndex.from_release() as index:
+    items = list(index.search(area="Melbourne", product_types=["SICD"], canonical=True, limit=5))
+# Skip 2-look items when the field is present
+items = [it for it in items if it.properties.get("sar:looks_azimuth") in (None, 1, 1.0)]
+href = items[0].asset_href("SICD")
+nbytes = int(session.head(href, timeout=30).headers["Content-Length"])
+print(items[0].id, f"{nbytes / 1e9:.2f} GB")
+```
+
+`download_item(items[0], dest_dir="./sicd", assets=["SICD"], max_bytes=2000000000)`
+writes the NITF after that size check. `--max-bytes` is the same cap on
+`umbra download`.
+
+Then write the intensity array. `window` is an optional
+`(row, col, height, width)` crop on the native grid. `calibration` is
+optional: flowt accepts any linear scale, so raw `|z|^2` is enough. Most
+open SICDs from 2023 onward carry the scale-factor polynomials
+([Limitations](limitations.md#radiometry-on-the-open-archive)).
+
+```python
+"""SICD to native-grid linear intensity for flowt (or any |SLC|^2 model).
+
+umbra-py finds, size-checks and downloads; sarpy reads; numpy writes |z|^2.
+Do not geocode, multilook, or run umbra convert first.
+"""
+
+import numpy as np
+from sarpy.io.complex.converter import open_complex
+
+
+def sicd_to_intensity(path, window=None, calibration=None):
+    """Return a float32 array of linear intensity on the SICD's own grid.
+
+    window is (row, col, height, width) in pixels, or None for the whole scene.
+    calibration is None (raw |z|^2) or one of "sigma0", "beta0", "gamma0", "rcs".
+    flowt accepts any linear scale; raw |z|^2 is enough.
+    """
+    reader = open_complex(path)
+    sicd = reader.get_sicds_as_tuple()[0]
+    nr, nc = reader.get_data_size_as_tuple()[0]
+    if window is None:
+        r0, c0, h, w = 0, 0, nr, nc
+    else:
+        r0, c0, h, w = window
+    z = np.asarray(reader[r0 : r0 + h, c0 : c0 + w])
+    intensity = (np.abs(z).astype(np.float64) ** 2).astype(np.float32)
+    if calibration is not None:
+        attr = {
+            "sigma0": "SigmaZeroSFPoly",
+            "beta0": "BetaZeroSFPoly",
+            "gamma0": "GammaZeroSFPoly",
+            "rcs": "RCSSFPoly",
+        }[calibration]
+        rad = sicd.Radiometric
+        if rad is None or getattr(rad, attr, None) is None:
+            raise SystemExit(f"this SICD cannot be calibrated to {calibration}")
+        rows, cols = np.arange(r0, r0 + h), np.arange(c0, c0 + w)
+        rr, cc = np.meshgrid(rows, cols, indexing="ij")
+        x = (rr - sicd.ImageData.SCPPixel.Row) * sicd.Grid.Row.SS
+        y = (cc - sicd.ImageData.SCPPixel.Col) * sicd.Grid.Col.SS
+        intensity = (intensity * np.asarray(getattr(rad, attr)(x, y))).astype(np.float32)
+    return intensity
+
+
+# intensity = sicd_to_intensity("scene_SICD.nitf")
+# np.save("intensity.npy", intensity)
+```
+
+Checked 2026-12-07 on the open SICD `2023-10-25-15-20-01_UMBRA-05` (127 MB,
+3675 x 4312, `RE32F_IM32F`, RGAZIM, slant-plane, uniform weighting). The
+full array was a C-contiguous float32 `.npy` (63.4 MB); every pixel was
+`> 0`; the median was 8.59 and the max was 2.92e5. All four calibrations
+(sigma0, beta0, gamma0, rcs) were present. A `--window 1600,1600,256,256`
+tile bit-matched the same window of the full array. Optional sigma0 on
+that tile had a median of 0.0305 (about -15.2 dB). A 256-pixel tile of a
+second SICD, `2023-09-22-01-49-50_UMBRA-04`, converted the same way.
+Hosted `GET /search?area=Melbourne&product_types=SICD&canonical=true` on
+the index built 2026-11-30 returned the named-task hits (no geocode
+fallback) and a SICD href.
+
+Keep the line *Contains Umbra open data, licensed under CC BY 4.0.*
+([Citing](../citing.md)).
+
 ## After download
 
 - **[sarpy](https://github.com/ngageoint/sarpy)** — reference SICD / CPHD
   reader. [sarkit](https://github.com/ValkyrieSystems/sarkit) reads SICD too.
   A point-target measurement with either is
-  [above](#measure-a-point-target-in-a-sicd); calibrated numbers are only as
-  good as the file's `Radiometric` metadata.
+  [above](#measure-a-point-target-in-a-sicd); a native-grid intensity
+  `.npy` is
+  [above](#sicd-to-native-grid-intensity-for-flowt-and-similar-models).
+  Calibrated numbers are only as good as the file's `Radiometric` metadata.
 - **GPU backprojection (not in umbra-py).** NVIDIA
   [MatX `sar_bp` / `sarbp`](https://github.com/NVIDIA/MatX/tree/main/examples/sarbp)
   forms an image from CPHD on the GPU after a sarpy-based
@@ -668,5 +806,6 @@ opens these files if you prefer it to sarpy.
 - [Convert](../reference/convert.md) — the amplitude / geocode path, when
   you *do* want a map-ready GeoTIFF.
 - [Notebook 07](notebooks.md) — SICD → amplitude GeoTIFF (phase discarded).
-- [Used in research](research.md) — ISR / amplitude chips, a different
-  product from a complex stack.
+- [Used in research](research.md) — ISR / amplitude chips, and a
+  native-grid intensity path for models such as flowt; a different product
+  from a complex stack.
