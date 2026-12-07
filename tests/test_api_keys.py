@@ -232,6 +232,7 @@ def test_signup_validates_email_stores_a_hash_and_is_rate_limited(tmp_path, monk
         assert blocked.headers["retry-after"]
         assert "Sign-up" in blocked.json()["message"]
         assert "per network" in blocked.json()["message"]
+        assert "POST /keys" not in blocked.json()["hint"]
         assert blocked.headers["x-ratelimit-limit"] == "5"
     raw = keys_path_for(index).read_bytes()
     for secret in created:
@@ -660,6 +661,113 @@ def test_hosted_smoke_sends_umbra_api_key_when_it_is_clean(monkeypatch):
     assert seen["auth"] is None
 
 
+@pytestmark_public_app
+def test_unknown_umbra_key_401_spends_the_anonymous_bucket(tmp_path, monkeypatch):
+    """A bad umbra_ key is 401 only while the per-IP bucket still has a token."""
+    import asyncio
+
+    _fast_search(monkeypatch)
+    calls: list[object] = []
+    real = asyncio.to_thread
+
+    async def spy(func, /, *args, **kwargs):
+        calls.append(func)
+        return await real(func, *args, **kwargs)
+
+    monkeypatch.setattr(serve.asyncio, "to_thread", spy)
+    app = serve.build_app(_index(tmp_path), public=True, rate_limit=2, cache_dir=tmp_path / "art")
+    headers = {"x-real-ip": "203.0.113.60", "authorization": "Bearer umbra_not-a-real-key"}
+    with _client(app) as client:
+        assert client.get("/search?limit=1", headers=headers).status_code == 401
+        assert client.get("/search?limit=1", headers=headers).status_code == 401
+        blocked = client.get("/search?limit=1", headers=headers)
+        assert blocked.status_code == 429
+        assert "per IP" in blocked.json()["message"]
+        other = client.get(
+            "/search?limit=1",
+            headers={"x-real-ip": "203.0.113.61", "authorization": "Bearer umbra_also-missing"},
+        )
+        assert other.status_code == 401
+    assert any(getattr(func, "__func__", None) is ApiKeyStore.authenticate for func in calls)
+
+
+@pytestmark_public_app
+def test_oversized_body_charges_the_anonymous_ip_not_the_key(tmp_path, monkeypatch):
+    _fast_search(monkeypatch)
+    app = serve.build_app(_index(tmp_path), public=True, rate_limit=2, cache_dir=tmp_path / "art")
+    big = b'{"limit":1}' + b" " * serve.PUBLIC_MAX_BODY_BYTES
+    with _client(app) as client:
+        issued = client.post(
+            "/keys",
+            json={"email": "ada@example.com"},
+            headers={"x-real-ip": "198.51.100.40"},
+        )
+        secret = issued.json()["key"]
+        headers = {
+            "content-type": "application/json",
+            "authorization": f"Bearer {secret}",
+            "x-real-ip": "203.0.113.77",
+        }
+        assert client.post("/search", content=big, headers=headers).status_code == 413
+        assert client.post("/search", content=big, headers=headers).status_code == 413
+        blocked = client.post("/search", content=big, headers=headers)
+        assert blocked.status_code == 429
+        assert "per IP" in blocked.json()["message"]
+        assert "per key" not in blocked.json()["message"]
+        still = client.get("/search?limit=1", headers=headers)
+        assert still.status_code == 200
+        assert still.headers["x-ratelimit-limit"] == "600"
+
+
+def test_authenticate_reports_an_unreadable_database(tmp_path):
+    path = tmp_path / "api-keys.db"
+    store = ApiKeyStore(path)
+    path.write_bytes(b"not a database")
+    auth = store.authenticate({"authorization": "Bearer umbra_abc"})
+    assert auth.status == "unavailable"
+    assert store.authenticate({}).status == "anonymous"
+
+
+@pytestmark_public_app
+def test_unreadable_key_database_keeps_anonymous_traffic_up(tmp_path, monkeypatch):
+    _fast_search(monkeypatch)
+    index = _index(tmp_path)
+    path = keys_path_for(index)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"this is not a database")
+    app = serve.build_app(index, public=True, rate_limit=0, cache_dir=tmp_path / "art")
+    with _client(app) as client:
+        assert client.get("/livez").status_code == 200
+        health = client.get("/healthz")
+        assert health.status_code == 200
+        anon = client.get("/search?limit=1", headers={"x-real-ip": "203.0.113.90"})
+        assert anon.status_code == 200
+        keyed = client.get(
+            "/search?limit=1",
+            headers={"authorization": "Bearer umbra_nope", "x-real-ip": "203.0.113.90"},
+        )
+        assert keyed.status_code == 503
+        assert keyed.json()["error"] == "Unavailable"
+        assert keyed.headers["access-control-allow-origin"] == "*"
+        signup = client.post("/keys", json={"email": "ada@example.com"})
+        assert signup.status_code == 503
+        assert signup.headers["access-control-allow-origin"] == "*"
+        assert signup.json()["error"] == "Unavailable"
+
+
+def test_revoke_created_refuses_two_keys_in_the_same_second(tmp_path):
+    path = tmp_path / "api-keys.db"
+    store = ApiKeyStore(path, clock=lambda: 1_700_000_000.0)
+    signup = Signup("ada@example.com", None, None, None)
+    _first, earlier = store.create(signup, signup_net="203.0.113.1")
+    _second, later = store.create(signup, signup_net="203.0.113.2")
+    assert earlier.created_at == later.created_at
+    with pytest.raises(UmbraError, match="More than one"):
+        store.revoke("ada@example.com", created_at=earlier.created_at)
+    active = [row for row in store.list_public() if not row["revoked"]]
+    assert len(active) == 2
+
+
 def test_hosted_limits_documents_the_key_and_the_cli():
     page = (REPO / "docs" / "hosted-limits.md").read_text(encoding="utf-8")
     assert "https://api.umbra-py.space/keys" in page
@@ -671,6 +779,8 @@ def test_hosted_limits_documents_the_key_and_the_cli():
     assert "umbra keys export" in page
     assert "--created" in page
     assert "api-keys.db" in page
+    assert "accepted sign-up attempts" in page
+    assert "successful creates" not in page
     assert "600" in page
     assert "**burst of 64**" in page
     assert "/64" in page

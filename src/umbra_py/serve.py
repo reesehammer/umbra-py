@@ -195,6 +195,7 @@ from .api_keys import (
     issued_document,
     keys_path_for,
     network_key,
+    read_presented_token,
     signup_from_mapping,
     unauthorized_body,
 )
@@ -3266,14 +3267,10 @@ class BodyLimitMiddleware:
         app: Any,
         max_bytes: int = PUBLIC_MAX_BODY_BYTES,
         limiter: RateLimiter | None = None,
-        key_limiter: RateLimiter | None = None,
-        keys: ApiKeyStore | None = None,
     ) -> None:
         self.app = app
         self.max_bytes = max_bytes
         self.limiter = limiter
-        self.key_limiter = key_limiter
-        self.keys = keys
 
     async def _reject_too_large(self, scope: Mapping[str, Any], send: Any) -> None:
         """413, or 429 when this reject is the request that crosses the cap.
@@ -3281,39 +3278,13 @@ class BodyLimitMiddleware:
         A body that is never parsed still counts, so a client cannot dodge the
         limiter by sending only oversized requests. The limiter's normal path
         does not also count it: this middleware returns before the route.
-        An unknown or revoked ``umbra_`` key is 401, not an anonymous 413.
-        Any other Authorization value spends the per-IP bucket. A valid key
-        spends its own bucket.
+        The charge is the anonymous per-IP bucket. Key auth stays in the guard.
         """
-        headers = _scope_headers(scope)
-        auth = self.keys.authenticate(headers) if self.keys is not None else None
         client = scope.get("client")
         host = client[0] if client else None
-        if auth is not None and auth.status in {"invalid", "revoked"}:
-            payload = json.dumps(unauthorized_body(auth.status)).encode("utf-8")
-            await _send_json(
-                send,
-                401,
-                payload,
-                extra_headers=[
-                    (b"www-authenticate", b'Bearer realm="umbra-py"'),
-                    _cors_origin_bytes(),
-                ],
-            )
-            return
-        limiter: RateLimiter | None = self.limiter
-        scope_name = "IP"
-        identity = f"ip:{host or 'unknown'}"
-        if (
-            auth is not None
-            and auth.status == "ok"
-            and auth.rate_identity
-            and self.key_limiter is not None
+        if self.limiter is not None and not await self._spend(
+            send, self.limiter, f"ip:{host or 'unknown'}", "IP"
         ):
-            limiter = self.key_limiter
-            scope_name = "key"
-            identity = auth.rate_identity
-        if limiter is not None and not await self._spend(send, limiter, identity, scope_name):
             return
         await _send_json(send, 413, _too_large_body(), extra_headers=[_cors_origin_bytes()])
 
@@ -4335,7 +4306,10 @@ def build_app(
     key_limiter: RateLimiter | None = None
     signup_limiter: RateLimiter | None = None
     if public:
-        api_key_store = ApiKeyStore(keys_path_for(index_path))
+        try:
+            api_key_store = ApiKeyStore(keys_path_for(index_path))
+        except sqlite3.Error:
+            _log.warning("api key database is unreadable")
         signup_limiter = RateLimiter(
             SIGNUP_RATE_LIMIT,
             window_s=SIGNUP_WINDOW_S,
@@ -4366,6 +4340,19 @@ def build_app(
             },
         )
 
+    def _keys_unavailable() -> JSONResponse:
+        return JSONResponse(
+            {"error": "Unavailable", "message": "API keys are unavailable."},
+            status_code=503,
+            headers={
+                "Retry-After": str(DB_BUSY_RETRY_AFTER_S),
+                "X-Umbra-License": DATA_LICENSE,
+                "X-Umbra-Attribution": ATTRIBUTION,
+                "Link": f'<{LICENSE_URL}>; rel="license"',
+                **_cors_origin_headers(),
+            },
+        )
+
     class _GuardMiddleware(BaseHTTPMiddleware):
         """CC-BY headers on every response; optional per-client request cap.
 
@@ -4380,30 +4367,42 @@ def build_app(
             active = limiter
             scope_name = "IP" if public else "client"
             identity = rate_limit_identity(request, public=public)
-            if public and api_key_store is not None and request.method != "OPTIONS":
-                auth = api_key_store.authenticate(request.headers)
-                if auth.key_id:
-                    request.scope["umbra.key_id"] = auth.key_id
-                if auth.status == "ok" and auth.rate_identity:
-                    identity = auth.rate_identity
-                    scope_name = "key"
-                    if key_limiter is not None:
-                        active = key_limiter
+            if public and request.method != "OPTIONS":
+                if api_key_store is None:
+                    if read_presented_token(request.headers)[0] != "absent":
+                        return _keys_unavailable()
                 else:
-                    identity = rate_limit_identity(request, public=True)
-                request.scope["umbra.rate_identity"] = identity
-                if auth.status in {"invalid", "revoked"}:
-                    return JSONResponse(
-                        unauthorized_body(auth.status),
-                        status_code=401,
-                        headers={
-                            "WWW-Authenticate": 'Bearer realm="umbra-py"',
-                            "X-Umbra-License": DATA_LICENSE,
-                            "X-Umbra-Attribution": ATTRIBUTION,
-                            "Link": f'<{LICENSE_URL}>; rel="license"',
-                            **_cors_origin_headers(),
-                        },
-                    )
+                    auth = await asyncio.to_thread(api_key_store.authenticate, request.headers)
+                    if auth.key_id:
+                        request.scope["umbra.key_id"] = auth.key_id
+                    if auth.status == "ok" and auth.rate_identity:
+                        identity = auth.rate_identity
+                        scope_name = "key"
+                        if key_limiter is not None:
+                            active = key_limiter
+                    else:
+                        identity = rate_limit_identity(request, public=True)
+                    request.scope["umbra.rate_identity"] = identity
+                    if auth.status == "unavailable":
+                        return _keys_unavailable()
+                    if auth.status in {"invalid", "revoked"}:
+                        if limiter is not None and path not in RATE_LIMIT_EXEMPT_PATHS:
+                            allowed, _remaining, retry_after = limiter.hit(
+                                rate_limit_identity(request, public=True)
+                            )
+                            if not allowed:
+                                return _rate_limit_response(limiter, retry_after, "IP")
+                        return JSONResponse(
+                            unauthorized_body(auth.status),
+                            status_code=401,
+                            headers={
+                                "WWW-Authenticate": 'Bearer realm="umbra-py"',
+                                "X-Umbra-License": DATA_LICENSE,
+                                "X-Umbra-Attribution": ATTRIBUTION,
+                                "Link": f'<{LICENSE_URL}>; rel="license"',
+                                **_cors_origin_headers(),
+                            },
+                        )
             if (
                 active is not None
                 and request.method != "OPTIONS"
@@ -4454,8 +4453,6 @@ def build_app(
             BodyLimitMiddleware,
             max_bytes=PUBLIC_MAX_BODY_BYTES,
             limiter=limiter,
-            key_limiter=key_limiter,
-            keys=api_key_store,
         )
         app.add_middleware(ClientIpMiddleware)
 
@@ -4889,7 +4886,7 @@ def build_app(
             payload = await asyncio.to_thread(hosted_usage.public_payload)
             return JSONResponse(payload, headers={"Cache-Control": STATS_CACHE_CONTROL})
 
-    if api_key_store is not None and signup_limiter is not None:
+    if signup_limiter is not None:
         hosted_keys = api_key_store
         hosted_signup = signup_limiter
 
@@ -4907,10 +4904,7 @@ def build_app(
                     "Sign-up rate limit exceeded "
                     f"(sustained {rate} per network, burst {hosted_signup.capacity})."
                 ),
-                "hint": (
-                    f"Honor Retry-After ({retry_after} seconds) before creating another key. "
-                    f"{_ANON_KEY_HINT}"
-                ),
+                "hint": (f"Honor Retry-After ({retry_after} seconds) before creating another key."),
             }
 
         def _signup_json(body: dict[str, str], status: int, **headers: str) -> JSONResponse:
@@ -4930,6 +4924,12 @@ def build_app(
             (an IPv4 address, or an IPv6 /64). Sign-ups that succeed are
             rate-limited per that same network.
             """
+            if hosted_keys is None:
+                return _signup_json(
+                    {"error": "Unavailable", "message": "API keys are unavailable."},
+                    503,
+                    **{"Retry-After": str(DB_BUSY_RETRY_AFTER_S)},
+                )
             raw_type = request.headers.get("content-type", "")
             media = raw_type.split(";", 1)[0].strip().lower()
             if media != "application/json":
@@ -6683,7 +6683,7 @@ def build_app(
         schemas.update(core_openapi_components())
         if usage is not None:
             schemas["UsageStats"] = _as_component("UsageStats", "usage-stats")
-        if api_key_store is not None:
+        if signup_limiter is not None:
             schemas["ApiKeyIssued"] = _as_component("ApiKeyIssued", "api-key-issued")
         if artifacts:
             schemas.update(openapi_components())

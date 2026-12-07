@@ -11,6 +11,7 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
 
 ### Fixed
 - The docs home panel shows `counting_since` in Pacific time, so `2026-11-21T00:24:29Z` reads Nov 20, 2026 on the search total and the top-places heading.
+- An unknown or revoked `Bearer umbra_` key on the hosted API spends the anonymous per-IP limit before HTTP 401. A key database that cannot be read leaves anonymous traffic, `/healthz`, and `/livez` up; a keyed request and `POST /keys` return HTTP 503. `umbra keys revoke --created` reports an error when that timestamp matches more than one active key.
 
 ### Added
 - **Optional API keys on `umbra serve --public`.** `POST /keys` takes JSON

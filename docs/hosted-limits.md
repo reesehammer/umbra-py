@@ -174,7 +174,7 @@ revoke, and a later sign-up cannot clear it.
 An email may have **3** active keys. A network (one IPv4 address, or one
 IPv6 `/64`) may have **3** active keys. A further `POST /keys` is HTTP 409.
 Revoked keys do not count. Sign-up itself is limited on that same network:
-**5 successful creates per hour**, burst **3**. A failed email check does
+**5 accepted sign-up attempts per hour**, burst **3**. A failed email check does
 not spend that budget. The 429 names the sign-up cap and sends
 `Retry-After`. The anonymous request bucket still applies to `POST /keys`.
 

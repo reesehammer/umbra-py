@@ -46,8 +46,8 @@ API_KEY_RATE_LIMIT = 600
 API_KEY_BURST = 64
 API_KEY_WINDOW_S = 60.0
 
-#: Successful sign-ups per network. The window is one hour. Attempts that
-#: fail validation do not spend a token; successful creates do.
+#: Accepted sign-up attempts per network. The window is one hour. Attempts
+#: that fail validation do not spend a token; accepted sign-up attempts do.
 SIGNUP_RATE_LIMIT = 5
 SIGNUP_BURST = 3
 SIGNUP_WINDOW_S = 3600.0
@@ -267,7 +267,8 @@ class KeyAuth:
 
     ``presented`` is true only for ``Authorization: Bearer umbra_...``.
     Any other ``Authorization`` value is ``anonymous``. ``status`` is
-    ``anonymous``, ``ok``, ``invalid``, or ``revoked``. ``key_id`` is the
+    ``anonymous``, ``ok``, ``invalid``, ``revoked``, or ``unavailable``.
+    ``key_id`` is the
     log prefix when the token could be hashed. ``rate_identity`` is set
     only for a valid key.
     """
@@ -381,11 +382,14 @@ class ApiKeyStore:
             return KeyAuth(True, "invalid", None, None, None)
         digest = digest_key(token)
         key_id = key_id_for(digest)
-        conn = self._connect()
         try:
-            row = conn.execute("SELECT * FROM keys WHERE digest = ?", (digest,)).fetchone()
-        finally:
-            conn.close()
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM keys WHERE digest = ?", (digest,)).fetchone()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return KeyAuth(True, "unavailable", key_id, None, None)
         if row is None:
             return KeyAuth(True, "invalid", key_id, None, None)
         record = _record_from_row(row)
@@ -515,12 +519,16 @@ class ApiKeyStore:
                 if not found:
                     conn.execute("ROLLBACK")
                     raise UmbraError(f"No active key for {normalized}.")
-                if created_at is None and len(found) > 1:
-                    dates = ", ".join(row["created_at"] for row in found)
+                if len(found) > 1:
                     conn.execute("ROLLBACK")
+                    if created_at is None:
+                        dates = ", ".join(row["created_at"] for row in found)
+                        raise UmbraError(
+                            f"More than one active key for {normalized}.",
+                            hint=f"Pass --created with one of: {dates}",
+                        )
                     raise UmbraError(
-                        f"More than one active key for {normalized}.",
-                        hint=f"Pass --created with one of: {dates}",
+                        f"More than one active key for {normalized} matches {created_at}."
                     )
                 target = found[0]["digest"]
                 updated = conn.execute(
