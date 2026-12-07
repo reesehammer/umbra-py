@@ -76,9 +76,8 @@ The CLI subcommands map 1:1 to library functions. Run any command with `--help` 
 - `umbra index update` — Cheaply refresh an existing index by re-walking only recent acquisitions.
 - `umbra index validate` — Re-check an index (and optional parquet) against the publish rules.
 - `umbra info` — Show a summary of a STAC item, a GEC/SICD filename, or an acquisition stem.
-- `umbra keys` — Request a hosted API key, or list, revoke, and export keys on the host.
+- `umbra keys` — Request a hosted API key, or revoke and export keys on the host.
 - `umbra keys export` — Write keys as CSV or JSON.
-- `umbra keys list` — Print email, created date, and status.
 - `umbra keys request` — Request a key from the hosted API.
 - `umbra keys revoke` — Revoke an active key by email.
 - `umbra llms-txt` — Print the project's llms.txt context bundle to stdout.

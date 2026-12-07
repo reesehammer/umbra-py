@@ -4920,7 +4920,7 @@ def build_app(
 
             Required field is ``email``. Optional: ``name``, ``organization``,
             ``intended_use``. Anything else is ignored. A non-JSON body is
-            HTTP 415. At most three active keys per email and per network
+            HTTP 415. At most three active keys per email, and 25 per network
             (an IPv4 address, or an IPv6 /64). Sign-ups that succeed are
             rate-limited per that same network.
             """

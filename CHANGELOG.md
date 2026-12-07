@@ -22,8 +22,8 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
   limited to 600 requests per minute with a burst of 64. In-flight stays at
   8, the same as anonymous traffic (120 per minute, burst 16). Any other
   `Authorization` value stays on that per-IP limit. An unknown or revoked
-  `umbra_` key is HTTP 401. An email and a network (an IPv4 address or an
-  IPv6 `/64`) may each hold 3 active keys. `umbra keys list`, `revoke`, and
+  `umbra_` key is HTTP 401. An email may hold 3 active keys. A network (an
+  IPv4 address or an IPv6 `/64`) may hold 25. `umbra keys revoke` and
   `export` manage keys on the host; `export` is CSV or JSON and does not
   include the hash or the secret. Sign-up is limited per network. Email is
   not verified. An anonymous HTTP 429 points at `POST /keys`. Set

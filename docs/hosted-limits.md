@@ -172,7 +172,7 @@ secret. `umbra keys revoke` updates that row. The next request sees the
 revoke, and a later sign-up cannot clear it.
 
 An email may have **3** active keys. A network (one IPv4 address, or one
-IPv6 `/64`) may have **3** active keys. A further `POST /keys` is HTTP 409.
+IPv6 `/64`) may have **25** active keys. A further `POST /keys` is HTTP 409.
 Revoked keys do not count. Sign-up itself is limited on that same network:
 **5 accepted sign-up attempts per hour**, burst **3**. A failed email check does
 not spend that budget. The 429 names the sign-up cap and sends
@@ -185,20 +185,19 @@ Request logs may include `key_id`, the first 12 hex digits of the hash.
 They keep `client_ip` and `client_net`. They do not include the secret or
 the email.
 
-Operators list, revoke, and export keys on the host, not over HTTP:
+Operators revoke and export keys on the host, not over HTTP:
 
 ```text
-umbra keys list --db /data/umbra-py/catalog.db
 umbra keys revoke you@example.com --db /data/umbra-py/catalog.db
 umbra keys revoke you@example.com --created 2026-11-25T16:43:00Z --db /data/umbra-py/catalog.db
 umbra keys export --format csv --db /data/umbra-py/catalog.db
 umbra keys export --format json --db /data/umbra-py/catalog.db
 ```
 
-`list` prints the email, the created date, and `active` or `revoked`.
-`export` writes those plus the optional name, organization, and intended
-use, as CSV or JSON. Neither prints the secret, the hash, or the sign-up
-network. The export is a list of email addresses. Keep it on the host.
+`export` writes the email, the created date, `active` or `revoked`, and the
+optional name, organization, and intended use, as CSV or JSON. It does not
+print the secret, the hash, or the sign-up network. The export is a list of
+email addresses. Keep it on the host.
 `revoke` needs `--created` when that email has more than one active key.
 `--db` is the catalog index; the key database is `api-keys.db` in the same
 directory. Omit `--db` to use `UMBRA_INDEX_DB` or the shared index path.

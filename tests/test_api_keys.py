@@ -115,7 +115,7 @@ def test_a_revoke_in_another_process_survives_the_next_write(tmp_path):
 
 
 def test_one_network_cannot_fill_the_store(tmp_path):
-    """Three active keys per network. Extra revoked rows do not make create fail."""
+    """25 active keys per network, 3 per email. Revoked rows do not count."""
     path = tmp_path / "api-keys.db"
     store = ApiKeyStore(path, clock=lambda: 1_700_000_000.0)
     conn = sqlite3.connect(path)
@@ -129,16 +129,16 @@ def test_one_network_cannot_fill_the_store(tmp_path):
         conn.commit()
     finally:
         conn.close()
-    for i in range(3):
+    for i in range(25):
         store.create(Signup(f"ada{i}@example.com", None, None, None), signup_net="203.0.113.9")
     with pytest.raises(KeyCapError, match="network"):
-        store.create(Signup("ada3@example.com", None, None, None), signup_net="203.0.113.9")
+        store.create(Signup("ada25@example.com", None, None, None), signup_net="203.0.113.9")
     store.create(Signup("bea@example.com", None, None, None), signup_net="203.0.113.10")
     for i in range(3):
         store.create(Signup("ada@example.com", None, None, None), signup_net=f"198.51.100.{i}")
     with pytest.raises(KeyCapError, match="email"):
         store.create(Signup("Ada@Example.com", None, None, None), signup_net="198.51.100.9")
-    assert _rows(path) == 207
+    assert _rows(path) == 229
 
 
 def test_revoke_is_ambiguous_until_created_is_given(tmp_path):
@@ -257,7 +257,7 @@ def test_caps_are_409_and_a_slash_64_shares_the_signup_limit(tmp_path):
     index = _index(tmp_path)
     app = serve.build_app(index, public=True, rate_limit=0, cache_dir=tmp_path / "art")
     store = app.state.api_keys
-    for i in range(3):
+    for i in range(25):
         store.create(Signup(f"seed{i}@example.com", None, None, None), signup_net="203.0.113.50")
     with _client(app) as client:
         capped = client.post(
@@ -527,18 +527,22 @@ def test_keys_cli_lists_email_and_revokes(tmp_path, monkeypatch, capsys):
     secret, earlier = store.create(signup, signup_net="203.0.113.1")
     _other, later = store.create(signup, signup_net="203.0.113.2")
     runner = CliRunner()
-    listed = runner.invoke(cli, ["keys", "list", "--db", str(index)])
-    assert listed.exit_code == 0
+    listed = runner.invoke(cli, ["keys", "export", "--format", "json", "--db", str(index)])
+    assert listed.exit_code == 0, listed.output
     assert "ada@example.com" in listed.output
     assert earlier.created_at in listed.output
     assert "active" in listed.output
     assert secret not in listed.output
     assert "sha256" not in listed.output
-    help_list = runner.invoke(cli, ["keys", "list", "--help"])
     help_revoke = runner.invoke(cli, ["keys", "revoke", "--help"])
-    assert "--db" in help_list.output
+    help_request = runner.invoke(cli, ["keys", "request", "--help"])
     assert "--db" in help_revoke.output
     assert "--created" in help_revoke.output
+    assert "--base-url" not in help_request.output
+    assert "--name" in help_request.output
+    assert "--organization" in help_request.output
+    assert "--intended-use" in help_request.output
+    assert runner.invoke(cli, ["keys", "list", "--help"]).exit_code != 0
     ambiguous = runner.invoke(cli, ["keys", "revoke", "ada@example.com", "--db", str(index)])
     assert ambiguous.exit_code != 0
     assert "More than one active key" in ambiguous.output
@@ -572,11 +576,13 @@ def test_keys_cli_lists_email_and_revokes(tmp_path, monkeypatch, capsys):
     assert revoked.exit_code == 0, revoked.output
     assert secret not in revoked.output
     assert "sha256" not in revoked.output
-    again = runner.invoke(cli, ["keys", "list", "--db", str(index)])
+    again = runner.invoke(cli, ["keys", "export", "--format", "json", "--db", str(index)])
     assert "revoked" in again.output
-    missing = runner.invoke(cli, ["keys", "list", "--db", str(tmp_path / "other" / "empty.db")])
+    missing = runner.invoke(
+        cli, ["keys", "export", "--format", "json", "--db", str(tmp_path / "other" / "empty.db")]
+    )
     assert missing.exit_code == 0
-    assert "No API keys." in missing.output
+    assert json.loads(missing.output) == []
     exported = runner.invoke(cli, ["keys", "export", "--format", "json", "--db", str(index)])
     assert exported.exit_code == 0, exported.output
     document = json.loads(exported.output)
@@ -773,7 +779,8 @@ def test_hosted_limits_documents_the_key_and_the_cli():
     assert "https://api.umbra-py.space/keys" in page
     assert "requests.post" in page
     assert 'headers={"Authorization": f"Bearer {key}"}' in page
-    assert "umbra keys list --db" in page
+    assert "umbra keys list" not in page
+    assert "--base-url" not in page
     assert "umbra keys revoke" in page
     assert "umbra keys request --email" in page
     assert "umbra keys export" in page
@@ -784,7 +791,8 @@ def test_hosted_limits_documents_the_key_and_the_cli():
     assert "600" in page
     assert "**burst of 64**" in page
     assert "/64" in page
-    assert "3** active" in page or "**3** active" in page
+    assert "**3** active" in page
+    assert "**25** active" in page
     assert "POST /keys" in page
     assert "curl" in page
     assert "no-store" in page

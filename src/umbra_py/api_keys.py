@@ -55,7 +55,7 @@ SIGNUP_WINDOW_S = 3600.0
 #: Active (non-revoked) keys. Revoked rows do not count, and there is no
 #: file-size cap: the counts are what stop one network from filling the store.
 ACTIVE_KEYS_PER_EMAIL = 3
-ACTIVE_KEYS_PER_NET = 3
+ACTIVE_KEYS_PER_NET = 25
 
 #: A sign-up body larger than this is refused before it is parsed.
 SIGNUP_MAX_BODY_BYTES = 8192
@@ -99,7 +99,7 @@ class SignupError(ValueError):
 
 
 class KeyCapError(Exception):
-    """The email or the network already has three active keys."""
+    """The email or the network is already at its active-key cap."""
 
 
 def keys_path_for(index_path: str | os.PathLike[str] | None) -> Path:
