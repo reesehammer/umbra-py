@@ -112,7 +112,7 @@ def mcp(http: bool, host: str | None, port: int | None, path: str) -> None:
     is_flag=True,
     help="Hosted community instance: STAC search + MCP on one URL, on-demand "
     "artifacts off (baked thumbnails stay on), per-IP rate limit, optional "
-    "API keys on a higher per-key limit, CC-BY license headers, and a refuse "
+    "API keys on a higher per-key rate limit, CC-BY license headers, and a refuse "
     "of --live and of Canopy / model API keys. Railway's start command.",
 )
 @click.option(

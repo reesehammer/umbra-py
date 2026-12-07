@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/reesehammer/umbra-py/docs/schemas/api-key-issued.schema.json",
   "title": "Issued API key",
-  "description": "The JSON object POST /keys returns when Content-Type is application/json on umbra serve --public. The key is shown only in this response. The server stores a hash of it, the email, the optional name, organization and intended use, created_at, a revoked flag, and the UTC day the key was last used. It does not store the secret or an address. A browser form post returns HTML instead of this document. Stable within a minor version.",
+  "description": "The JSON object POST /keys returns on umbra serve --public. The body must be application/json. The key is shown only in this response. The server stores a SHA-256 of it, the email, the optional name, organization and intended use, created_at, a revoked flag, and the sign-up network. It does not store the secret. Stable within a minor version.",
   "type": "object",
   "additionalProperties": false,
   "required": ["key", "email", "created_at", "message"],

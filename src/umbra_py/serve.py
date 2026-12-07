@@ -183,19 +183,19 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ._geometry import Geometry, parse_geometry
 from .api_keys import (
+    API_KEY_BURST,
+    API_KEY_RATE_LIMIT,
+    SIGNUP_BURST,
+    SIGNUP_MAX_BODY_BYTES,
+    SIGNUP_RATE_LIMIT,
+    SIGNUP_WINDOW_S,
     ApiKeyStore,
+    KeyCapError,
     SignupError,
-    api_key_burst,
-    api_key_concurrency,
-    api_key_rate_limit,
     issued_document,
     keys_path_for,
-    signup_burst,
-    signup_form_html,
+    network_key,
     signup_from_mapping,
-    signup_rate_limit,
-    signup_result_html,
-    signup_window_s,
     unauthorized_body,
 )
 from .catalog import DateLike, _coerce_date
@@ -458,6 +458,22 @@ CORS_EXPOSE_HEADERS = (
     "X-Umbra-Attribution",
     "X-Umbra-License",
 )
+
+
+def _cors_origin_headers() -> dict[str, str]:
+    """The same allow-origin the CORS middleware stamps on a normal response.
+
+    The guard and the body-size check return before that middleware runs, so
+    a 401, 429, or 413 they build themselves has to carry the header.
+    """
+    origin = CORS_ALLOW_ORIGINS[0] if CORS_ALLOW_ORIGINS else "*"
+    return {"Access-Control-Allow-Origin": origin}
+
+
+def _cors_origin_bytes() -> tuple[bytes, bytes]:
+    origin = CORS_ALLOW_ORIGINS[0] if CORS_ALLOW_ORIGINS else "*"
+    return (b"access-control-allow-origin", origin.encode("ascii"))
+
 
 #: Env vars a public instance must not hold. Canopy is the commercial archive
 #: (don't position against it); model keys would turn MCP's
@@ -2811,6 +2827,14 @@ def _pace_hint(retry_after: int) -> str:
     )
 
 
+_ANON_KEY_HINT = (
+    "For a higher limit, POST /keys: "
+    "curl -sS -X POST https://api.umbra-py.space/keys "
+    "-H 'content-type: application/json' "
+    """-d '{"email":"you@example.com"}'."""
+)
+
+
 def in_flight_limited_body(
     limit: int, *, scope: str, limiter: RateLimiter | None = None
 ) -> dict[str, str]:
@@ -2878,26 +2902,17 @@ class ClientInFlight:
     stays the size of the in-flight set rather than every client ever seen.
     """
 
-    def __init__(self, limit: int, *, key_limit: int | None = None) -> None:
+    def __init__(self, limit: int) -> None:
         if limit < 1:
             raise ValueError("in-flight limit must be >= 1")
-        if key_limit is not None and key_limit < 1:
-            raise ValueError("in-flight limit must be >= 1")
         self.limit = limit
-        self.key_limit = key_limit if key_limit is not None else limit
         self._lock = threading.Lock()
         self._counts: dict[str, int] = {}
-
-    def limit_for(self, client: str) -> int:
-        """The cap for ``client``. Key identities use ``key_limit``."""
-        if client.startswith("key:"):
-            return self.key_limit
-        return self.limit
 
     def acquire(self, client: str) -> bool:
         with self._lock:
             held = self._counts.get(client, 0)
-            if held >= self.limit_for(client):
+            if held >= self.limit:
                 return False
             self._counts[client] = held + 1
             return True
@@ -3023,9 +3038,11 @@ def rate_limit_identity(request: Any, *, public: bool) -> str:
     """Bucket key for an anonymous request.
 
     On the public host this is the edge's client address
-    (:func:`public_client_ip` on ``request.client``). A valid API key does
-    not use this identity; it has its own bucket. A presented key that is
-    invalid or revoked is a 401, not this bucket with a successful response.
+    (:func:`public_client_ip` on ``request.client``). A valid
+    ``Authorization: Bearer umbra_...`` key does not use this identity; it
+    has its own bucket. Any other ``Authorization`` value, including a
+    bearer token that does not start with ``umbra_``, stays on this
+    bucket. An unknown or revoked ``umbra_`` key is HTTP 401.
     Other modes keep :func:`client_identity` (bearer, then the socket peer)
     so a local ``--rate-limit`` still separates tokens.
     """
@@ -3264,24 +3281,24 @@ class BodyLimitMiddleware:
         A body that is never parsed still counts, so a client cannot dodge the
         limiter by sending only oversized requests. The limiter's normal path
         does not also count it: this middleware returns before the route.
-        A presented key that is invalid or revoked is 401, not an anonymous
-        413. A valid key spends its own bucket.
+        An unknown or revoked ``umbra_`` key is 401, not an anonymous 413.
+        Any other Authorization value spends the per-IP bucket. A valid key
+        spends its own bucket.
         """
         headers = _scope_headers(scope)
         auth = self.keys.authenticate(headers) if self.keys is not None else None
         client = scope.get("client")
         host = client[0] if client else None
         if auth is not None and auth.status in {"invalid", "revoked"}:
-            if self.limiter is not None and not await self._spend(
-                send, self.limiter, f"ip:{host or 'unknown'}", "IP"
-            ):
-                return
             payload = json.dumps(unauthorized_body(auth.status)).encode("utf-8")
             await _send_json(
                 send,
                 401,
                 payload,
-                extra_headers=[(b"www-authenticate", b'Bearer realm="umbra-py"')],
+                extra_headers=[
+                    (b"www-authenticate", b'Bearer realm="umbra-py"'),
+                    _cors_origin_bytes(),
+                ],
             )
             return
         limiter: RateLimiter | None = self.limiter
@@ -3296,18 +3313,19 @@ class BodyLimitMiddleware:
             limiter = self.key_limiter
             scope_name = "key"
             identity = auth.rate_identity
-            if auth.record is not None and self.keys is not None:
-                self.keys.touch(auth.record)
         if limiter is not None and not await self._spend(send, limiter, identity, scope_name):
             return
-        await _send_json(send, 413, _too_large_body())
+        await _send_json(send, 413, _too_large_body(), extra_headers=[_cors_origin_bytes()])
 
     async def _spend(self, send: Any, limiter: RateLimiter, identity: str, scope_name: str) -> bool:
         """Record one hit. False when the 429 was already sent."""
         allowed, _remaining, retry_after = limiter.hit(identity)
         if allowed:
             return True
-        payload = json.dumps(limiter.rejection(retry_after, scope=scope_name)).encode("utf-8")
+        body = limiter.rejection(retry_after, scope=scope_name)
+        if scope_name == "IP":
+            body = {**body, "hint": f"{body['hint']} {_ANON_KEY_HINT}"}
+        payload = json.dumps(body).encode("utf-8")
         await _send_json(
             send,
             429,
@@ -3316,6 +3334,7 @@ class BodyLimitMiddleware:
                 (b"retry-after", str(retry_after).encode("ascii")),
                 (b"x-ratelimit-limit", str(limiter.limit).encode("ascii")),
                 (b"x-ratelimit-remaining", b"0"),
+                _cors_origin_bytes(),
             ],
         )
         return False
@@ -4088,9 +4107,11 @@ def build_app(
     per :data:`PUBLIC_RATE_WINDOW_S`, burst :data:`PUBLIC_RATE_BURST`;
     ``rate_limit`` of ``0`` disables it, and a lower ``rate_limit`` shrinks
     the burst to match), at most :data:`PUBLIC_CLIENT_CONCURRENCY` catalog
-    reads in flight per client. A valid API key (``Authorization: Bearer``
-    or ``X-API-Key``) uses its own bucket and a higher in-flight cap; an
-    invalid or revoked key is HTTP 401. CC-BY license headers,
+    reads in flight per client. A valid ``Authorization: Bearer umbra_...``
+    key uses its own token bucket (600/min, burst 64) at that same
+    in-flight cap. Any other ``Authorization`` value stays on the per-IP
+    bucket. An unknown or revoked ``umbra_`` key is HTTP 401. CC-BY license
+    headers,
     and a refuse of ``live=True``. Secret env vars are checked in
     :func:`serve`, not here, so tests can build a public app on a machine
     that happens to have a model key.
@@ -4316,20 +4337,23 @@ def build_app(
     if public:
         api_key_store = ApiKeyStore(keys_path_for(index_path))
         signup_limiter = RateLimiter(
-            signup_rate_limit(),
-            window_s=signup_window_s(),
-            burst=signup_burst(),
+            SIGNUP_RATE_LIMIT,
+            window_s=SIGNUP_WINDOW_S,
+            burst=SIGNUP_BURST,
         )
     app.state.api_keys = api_key_store
     limiter = RateLimiter(rate_limit) if rate_limit else None
     if public and limiter is not None:
-        key_limiter = RateLimiter(api_key_rate_limit(), burst=api_key_burst())
+        key_limiter = RateLimiter(API_KEY_RATE_LIMIT, burst=API_KEY_BURST)
 
     def _rate_limit_response(
         active: RateLimiter, retry_after: int, scope_name: str
     ) -> JSONResponse:
+        body = active.rejection(retry_after, scope=scope_name)
+        if scope_name == "IP":
+            body = {**body, "hint": f"{body['hint']} {_ANON_KEY_HINT}"}
         return JSONResponse(
-            active.rejection(retry_after, scope=scope_name),
+            body,
             status_code=429,
             headers={
                 "Retry-After": str(retry_after),
@@ -4338,15 +4362,16 @@ def build_app(
                 "X-Umbra-License": DATA_LICENSE,
                 "X-Umbra-Attribution": ATTRIBUTION,
                 "Link": f'<{LICENSE_URL}>; rel="license"',
+                **_cors_origin_headers(),
             },
         )
 
     class _GuardMiddleware(BaseHTTPMiddleware):
         """CC-BY headers on every response; optional per-client request cap.
 
-        On ``--public``, a valid API key uses ``key_limiter``. A presented
-        key that does not resolve, or is revoked, is 401. It is not served
-        as anonymous.
+        On ``--public``, a valid ``Bearer umbra_...`` key uses
+        ``key_limiter``. An unknown or revoked ``umbra_`` key is 401.
+        Any other ``Authorization`` value stays on the per-IP bucket.
         """
 
         async def dispatch(self, request: Request, call_next: Callable) -> Response:
@@ -4357,7 +4382,6 @@ def build_app(
             identity = rate_limit_identity(request, public=public)
             if public and api_key_store is not None and request.method != "OPTIONS":
                 auth = api_key_store.authenticate(request.headers)
-                request.scope["umbra.key_presented"] = auth.presented
                 if auth.key_id:
                     request.scope["umbra.key_id"] = auth.key_id
                 if auth.status == "ok" and auth.rate_identity:
@@ -4365,16 +4389,10 @@ def build_app(
                     scope_name = "key"
                     if key_limiter is not None:
                         active = key_limiter
-                    if auth.record is not None:
-                        api_key_store.touch(auth.record)
                 else:
                     identity = rate_limit_identity(request, public=True)
                 request.scope["umbra.rate_identity"] = identity
                 if auth.status in {"invalid", "revoked"}:
-                    if limiter is not None and path not in RATE_LIMIT_EXEMPT_PATHS:
-                        allowed, _remaining, retry_after = limiter.hit(identity)
-                        if not allowed:
-                            return _rate_limit_response(limiter, retry_after, "IP")
                     return JSONResponse(
                         unauthorized_body(auth.status),
                         status_code=401,
@@ -4383,6 +4401,7 @@ def build_app(
                             "X-Umbra-License": DATA_LICENSE,
                             "X-Umbra-Attribution": ATTRIBUTION,
                             "Link": f'<{LICENSE_URL}>; rel="license"',
+                            **_cors_origin_headers(),
                         },
                     )
             if (
@@ -4471,15 +4490,17 @@ def build_app(
                 _waiting["n"] -= 1
 
     reads_per_client = PUBLIC_CLIENT_CONCURRENCY
-    key_reads = api_key_concurrency() if public else reads_per_client
-    client_gate = ClientInFlight(reads_per_client, key_limit=key_reads) if public else None
+    client_gate = ClientInFlight(reads_per_client) if public else None
 
     @app.exception_handler(_CatalogBusy)
     async def _catalog_busy(_request: Request, exc: _CatalogBusy) -> JSONResponse:
         return JSONResponse(
             exc.body,
             status_code=503,
-            headers={"Retry-After": str(DB_BUSY_RETRY_AFTER_S)},
+            headers={
+                "Retry-After": str(DB_BUSY_RETRY_AFTER_S),
+                **_cors_origin_headers(),
+            },
         )
 
     @app.exception_handler(_InFlightLimited)
@@ -4489,7 +4510,10 @@ def build_app(
         return JSONResponse(
             exc.body,
             status_code=429,
-            headers={"Retry-After": str(IN_FLIGHT_RETRY_AFTER_S)},
+            headers={
+                "Retry-After": str(IN_FLIGHT_RETRY_AFTER_S),
+                **_cors_origin_headers(),
+            },
         )
 
     _holders: dict[int, str] = {}
@@ -4509,13 +4533,14 @@ def build_app(
         if client_gate is not None and client:
             keyed = client.startswith("key:")
             if not client_gate.acquire(client):
-                raise _InFlightLimited(
-                    in_flight_limited_body(
-                        client_gate.limit_for(client),
-                        scope="key" if keyed else "IP",
-                        limiter=key_limiter if keyed else limiter,
-                    )
+                limited = in_flight_limited_body(
+                    client_gate.limit,
+                    scope="key" if keyed else "IP",
+                    limiter=key_limiter if keyed else limiter,
                 )
+                if not keyed:
+                    limited = {**limited, "hint": f"{limited['hint']} {_ANON_KEY_HINT}"}
+                raise _InFlightLimited(limited)
             acquired_client = True
         try:
             _acquire_slot()
@@ -4868,108 +4893,103 @@ def build_app(
         hosted_keys = api_key_store
         hosted_signup = signup_limiter
 
-        def _signup_ip(request: Request) -> str:
+        def _signup_net(request: Request) -> str:
             client = request.client
             host = client.host if client is not None else None
-            return f"ip:{host or 'unknown'}"
+            return network_key(host)
 
         def _signup_denied(retry_after: int) -> dict[str, str]:
-            if hosted_signup.window_s == 3600:
-                unit = "request" if hosted_signup.limit == 1 else "requests"
-                rate = f"{hosted_signup.limit} {unit}/hour"
-            else:
-                window = (
-                    int(hosted_signup.window_s)
-                    if hosted_signup.window_s == int(hosted_signup.window_s)
-                    else hosted_signup.window_s
-                )
-                unit = "request" if hosted_signup.limit == 1 else "requests"
-                rate = f"{hosted_signup.limit} {unit} per {window}s"
+            unit = "request" if hosted_signup.limit == 1 else "requests"
+            rate = f"{hosted_signup.limit} {unit}/hour"
             return {
                 "error": "RateLimited",
                 "message": (
                     "Sign-up rate limit exceeded "
-                    f"(sustained {rate} per IP, burst {hosted_signup.capacity})."
+                    f"(sustained {rate} per network, burst {hosted_signup.capacity})."
                 ),
-                "hint": (f"Honor Retry-After ({retry_after} seconds) before creating another key."),
+                "hint": (
+                    f"Honor Retry-After ({retry_after} seconds) before creating another key. "
+                    f"{_ANON_KEY_HINT}"
+                ),
             }
 
-        def _signup_failure(message: str, status: int, *, html_body: bool) -> Response:
-            if html_body:
-                return Response(
-                    signup_form_html(error=message),
-                    status_code=status,
-                    media_type="text/html; charset=utf-8",
-                )
-            error = "RateLimited" if status == 429 else "InvalidRequest"
-            if status == 503:
-                error = "Unavailable"
-            return JSONResponse({"error": error, "message": message}, status_code=status)
-
-        @app.get("/keys", tags=["Ops"])
-        async def get_keys_form() -> Response:
-            """HTML form that creates an API key. The secret is shown once."""
-            return Response(signup_form_html(), media_type="text/html; charset=utf-8")
+        def _signup_json(body: dict[str, str], status: int, **headers: str) -> JSONResponse:
+            return JSONResponse(
+                body,
+                status_code=status,
+                headers={**_cors_origin_headers(), **headers},
+            )
 
         @app.post("/keys", tags=["Ops"], responses={201: _KEY_RESPONSE})
         async def post_keys(request: Request) -> Response:
-            """Create an API key. A JSON body returns JSON; a form post returns HTML.
+            """Create an API key. Content-Type must be application/json. The secret is shown once.
 
             Required field is ``email``. Optional: ``name``, ``organization``,
-            ``intended_use``. Anything else is ignored. The secret is in this
-            response only. Sign-ups that succeed are rate-limited per IP.
+            ``intended_use``. Anything else is ignored. A non-JSON body is
+            HTTP 415. At most three active keys per email and per network
+            (an IPv4 address, or an IPv6 /64). Sign-ups that succeed are
+            rate-limited per that same network.
             """
             raw_type = request.headers.get("content-type", "")
             media = raw_type.split(";", 1)[0].strip().lower()
-            wants_html = media != "application/json"
+            if media != "application/json":
+                return _signup_json(
+                    {
+                        "error": "UnsupportedMediaType",
+                        "message": "Content-Type must be application/json.",
+                    },
+                    415,
+                )
             body = await request.body()
+            if len(body) > SIGNUP_MAX_BODY_BYTES:
+                return _signup_json(
+                    {
+                        "error": "RequestEntityTooLarge",
+                        "message": f"Sign-up body exceeds {SIGNUP_MAX_BODY_BYTES} bytes.",
+                    },
+                    413,
+                )
             try:
-                if media == "application/json":
-                    payload = json.loads(body) if body.strip() else {}
-                else:
-                    text = body.decode("utf-8", "replace")
-                    payload = {}
-                    for key, value in parse_qsl(text, keep_blank_values=True):
-                        payload.setdefault(key, value)
-            except (UnicodeError, json.JSONDecodeError):
-                return _signup_failure("Request body is not JSON.", 400, html_body=False)
+                payload = json.loads(body) if body.strip() else {}
+            except json.JSONDecodeError:
+                return _signup_json(
+                    {"error": "InvalidRequest", "message": "Request body is not JSON."},
+                    400,
+                )
             if not isinstance(payload, dict):
-                return _signup_failure("Sign-up body must be an object.", 400, html_body=wants_html)
+                return _signup_json(
+                    {"error": "InvalidRequest", "message": "Sign-up body must be an object."},
+                    400,
+                )
             try:
                 signup = signup_from_mapping(payload)
             except SignupError as exc:
-                return _signup_failure(str(exc), 400, html_body=wants_html)
-            allowed, _remaining, retry_after = hosted_signup.hit(_signup_ip(request))
+                return _signup_json({"error": "InvalidRequest", "message": str(exc)}, 400)
+            net = _signup_net(request)
+            allowed, _remaining, retry_after = hosted_signup.hit(net)
             if not allowed:
-                denied = _signup_denied(retry_after)
-                headers = {
-                    "Retry-After": str(retry_after),
-                    "X-RateLimit-Limit": str(hosted_signup.limit),
-                    "X-RateLimit-Remaining": "0",
-                }
-                if wants_html:
-                    return Response(
-                        signup_form_html(error=denied["message"]),
-                        status_code=429,
-                        media_type="text/html; charset=utf-8",
-                        headers=headers,
-                    )
-                return JSONResponse(denied, status_code=429, headers=headers)
+                return _signup_json(
+                    _signup_denied(retry_after),
+                    429,
+                    **{
+                        "Retry-After": str(retry_after),
+                        "X-RateLimit-Limit": str(hosted_signup.limit),
+                        "X-RateLimit-Remaining": "0",
+                    },
+                )
             try:
-                secret, record = hosted_keys.create(signup)
+                secret, record = hosted_keys.create(signup, signup_net=net)
+            except KeyCapError as exc:
+                return _signup_json({"error": "Conflict", "message": str(exc)}, 409)
             except UmbraError:
-                return _signup_failure("API keys could not be saved.", 503, html_body=wants_html)
-            if wants_html:
-                return Response(
-                    signup_result_html(secret=secret, email=record.email),
-                    status_code=201,
-                    media_type="text/html; charset=utf-8",
-                    headers={"Cache-Control": "no-store"},
+                return _signup_json(
+                    {"error": "Unavailable", "message": "API keys could not be saved."},
+                    503,
                 )
             return JSONResponse(
                 issued_document(secret, record),
                 status_code=201,
-                headers={"Cache-Control": "no-store"},
+                headers={"Cache-Control": "no-store", **_cors_origin_headers()},
             )
 
     def _unhealthy(exc: Exception) -> Any:

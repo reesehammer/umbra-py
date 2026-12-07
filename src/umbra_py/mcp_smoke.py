@@ -94,7 +94,11 @@ def list_tool_names(
 ) -> list[str]:
     """POST ``tools/list`` once and return the tool names."""
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).encode()
-    request = urllib.request.Request(url, data=body, method="POST", headers=_HEADERS)
+    headers = dict(_HEADERS)
+    from .api_keys import hosted_auth_headers
+
+    headers.update(hosted_auth_headers())
+    request = urllib.request.Request(url, data=body, method="POST", headers=headers)
     try:
         with opener(request, timeout=timeout) as response:
             raw = response.read().decode()

@@ -1,30 +1,31 @@
 """Optional API keys for the hosted ``umbra serve --public`` process.
 
-Anonymous callers keep the per-IP token bucket. A key is a second bucket
-with a higher sustained rate and a larger burst, so a short script does not
-have to pace itself down to the anonymous cap.
+Anonymous callers keep the per-IP token bucket. A key whose token starts
+with ``umbra_`` is a second bucket: 600 requests per minute, burst 64.
+Any other ``Authorization`` value stays on the anonymous bucket.
 
-The key file sits beside ``usage-stats.json`` (itself beside ``catalog.db``
-on the hosted ``/data`` volume). That is the same directory, and the same
-atomic replace, the all-time counter already uses. The file stores a hash
-of the secret, the contact email, the optional signup fields, ``created_at``,
-whether the key is revoked, and the UTC day it was last used. It does not
-store the secret or an address. Email verification is intentionally absent:
-there is no mail-provider secret to send one with.
+Keys live in ``api-keys.db`` beside ``usage-stats.json`` (itself beside
+``catalog.db`` on the hosted ``/data`` volume). Each authenticate and
+revoke reads that database. The server never rewrites a row from memory,
+so ``umbra keys revoke`` in another process takes effect on the next
+request and a later sign-up cannot clear it. The database stores a
+SHA-256 of the secret, the contact email, the optional signup fields,
+``created_at``, whether the key is revoked, and the sign-up network (an
+IPv4 address or an IPv6 ``/64``). It does not store the secret. Email
+verification is intentionally absent: there is no mail-provider secret
+to send one with.
 """
 
 from __future__ import annotations
 
 import hashlib
-import hmac
-import html
+import ipaddress
 import json
 import logging
 import os
 import re
 import secrets
-import tempfile
-import threading
+import sqlite3
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -43,24 +44,24 @@ API_KEY_RATE_LIMIT = 600
 #: ``/search`` calls back to back spends these, then continues at the
 #: sustained rate. Anonymous burst stays :data:`umbra_py.serve.PUBLIC_RATE_BURST`.
 API_KEY_BURST = 64
-#: Catalog reads one key may hold at once. Higher than the per-IP cap; the
-#: process-wide slot pool is unchanged.
-API_KEY_CONCURRENCY = 32
 API_KEY_WINDOW_S = 60.0
 
-#: Sign-up attempts that create a key, per IP. The window is one hour.
-#: Attempts that fail validation do not spend a token; successful creates do.
+#: Successful sign-ups per network. The window is one hour. Attempts that
+#: fail validation do not spend a token; successful creates do.
 SIGNUP_RATE_LIMIT = 5
 SIGNUP_BURST = 3
 SIGNUP_WINDOW_S = 3600.0
 
-API_KEY_RATE_LIMIT_ENV = "UMBRA_API_KEY_RATE_LIMIT"
-API_KEY_BURST_ENV = "UMBRA_API_KEY_BURST"
-API_KEY_CONCURRENCY_ENV = "UMBRA_API_KEY_CONCURRENCY"
-API_KEY_PEPPER_ENV = "UMBRA_API_KEY_PEPPER"
-SIGNUP_RATE_LIMIT_ENV = "UMBRA_SIGNUP_RATE_LIMIT"
-SIGNUP_BURST_ENV = "UMBRA_SIGNUP_BURST"
-SIGNUP_WINDOW_ENV = "UMBRA_SIGNUP_WINDOW_S"
+#: Active (non-revoked) keys. Revoked rows do not count, and there is no
+#: file-size cap: the counts are what stop one network from filling the store.
+ACTIVE_KEYS_PER_EMAIL = 3
+ACTIVE_KEYS_PER_NET = 3
+
+#: A sign-up body larger than this is refused before it is parsed.
+SIGNUP_MAX_BODY_BYTES = 8192
+
+#: Env var a hosted client may set. Not required, and not a pepper.
+API_KEY_CLIENT_ENV = "UMBRA_API_KEY"
 
 #: Shown once, in the create response. Not recoverable later.
 ISSUED_MESSAGE = "Copy this key now. It is shown only once and cannot be recovered."
@@ -70,111 +71,53 @@ _OPTIONAL_MAX = 200
 _EMAIL_MAX = 254
 _TOKEN_MAX = 200
 _KEY_ID_HEX = 12
-_FILE_VERSION = 1
-_MAX_FILE_BYTES = 1_000_000
-_KEYS_NAME = "api-keys.json"
+_KEYS_NAME = "api-keys.db"
+_DB_TIMEOUT_S = 5.0
 
 _EMAIL = re.compile(
     r"[a-z0-9][a-z0-9.!#$%&'*+/=?^_`{|}~-]{0,63}"
     r"@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
-_ISO_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
-_DAY = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
-_DIGEST = re.compile(r"(?:sha256|hmac-sha256):[0-9a-f]{64}\Z")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS keys (
+    digest TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    name TEXT,
+    organization TEXT,
+    intended_use TEXT,
+    created_at TEXT NOT NULL,
+    revoked INTEGER NOT NULL,
+    signup_net TEXT NOT NULL
+)
+"""
 
 
 class SignupError(ValueError):
     """The sign-up body is missing a field or a field is not acceptable."""
 
 
+class KeyCapError(Exception):
+    """The email or the network already has three active keys."""
+
+
 def keys_path_for(index_path: str | os.PathLike[str] | None) -> Path:
-    """``api-keys.json`` beside the catalog index, next to ``usage-stats.json``.
+    """``api-keys.db`` beside the catalog index, next to ``usage-stats.json``.
 
     The hosted process keeps the index on the ``/data`` volume. A redeploy
-    that keeps that volume keeps the keys. This is not a second store: it is
-    the directory :func:`umbra_py.usage_stats.stats_path_for` already chose.
+    that keeps that volume keeps the keys. This is the directory
+    :func:`umbra_py.usage_stats.stats_path_for` already chose.
     """
     from .usage_stats import stats_path_for  # noqa: PLC0415
 
     return stats_path_for(index_path).with_name(_KEYS_NAME)
 
 
-def _env_int(name: str, default: int) -> int:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        value = int(raw)
-    except ValueError:
-        return default
-    return value if value >= 1 else default
-
-
-def _env_float(name: str, default: float) -> float:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        value = float(raw)
-    except ValueError:
-        return default
-    return value if value > 0 else default
-
-
-def api_key_rate_limit() -> int:
-    """Sustained keyed requests per minute (``UMBRA_API_KEY_RATE_LIMIT``)."""
-    return _env_int(API_KEY_RATE_LIMIT_ENV, API_KEY_RATE_LIMIT)
-
-
-def api_key_burst() -> int:
-    """Keyed burst size (``UMBRA_API_KEY_BURST``), never above the sustained limit."""
-    limit = api_key_rate_limit()
-    return min(_env_int(API_KEY_BURST_ENV, API_KEY_BURST), limit)
-
-
-def api_key_concurrency() -> int:
-    """Catalog reads one key may hold (``UMBRA_API_KEY_CONCURRENCY``)."""
-    return _env_int(API_KEY_CONCURRENCY_ENV, API_KEY_CONCURRENCY)
-
-
-def signup_rate_limit() -> int:
-    """Successful sign-ups per window per IP (``UMBRA_SIGNUP_RATE_LIMIT``)."""
-    return _env_int(SIGNUP_RATE_LIMIT_ENV, SIGNUP_RATE_LIMIT)
-
-
-def signup_burst() -> int:
-    """Sign-up burst (``UMBRA_SIGNUP_BURST``), never above the sustained limit."""
-    limit = signup_rate_limit()
-    return min(_env_int(SIGNUP_BURST_ENV, SIGNUP_BURST), limit)
-
-
-def signup_window_s() -> float:
-    """Sign-up window in seconds (``UMBRA_SIGNUP_WINDOW_S``). Default one hour."""
-    return _env_float(SIGNUP_WINDOW_ENV, SIGNUP_WINDOW_S)
-
-
-def configured_pepper() -> str | None:
-    """``UMBRA_API_KEY_PEPPER`` when it is set to a non-empty string.
-
-    Unset, the key is stored as SHA-256. Set, it is stored as HMAC-SHA256
-    with this pepper. The pepper is not required. Changing it after keys
-    have been issued makes those keys fail to authenticate.
-    """
-    raw = os.environ.get(API_KEY_PEPPER_ENV)
-    if raw is None:
-        return None
-    text = raw.strip()
-    return text or None
-
-
-def digest_key(secret: str, pepper: str | None) -> str:
-    """Hex digest prefixed with the algorithm, suitable as a lookup key."""
-    raw = secret.encode("utf-8")
-    if pepper:
-        mac = hmac.new(pepper.encode("utf-8"), raw, hashlib.sha256).hexdigest()
-        return f"hmac-sha256:{mac}"
-    return f"sha256:{hashlib.sha256(raw).hexdigest()}"
+def digest_key(secret: str) -> str:
+    """SHA-256 of the secret, prefixed so the column names the algorithm."""
+    digest = hashlib.sha256(secret.encode("utf-8")).hexdigest()
+    return f"sha256:{digest}"
 
 
 def key_id_for(digest: str) -> str:
@@ -188,12 +131,55 @@ def mint_secret() -> str:
     return _KEY_PREFIX + secrets.token_urlsafe(32)
 
 
+def hosted_auth_headers() -> dict[str, str]:
+    """``Authorization`` for a hosted client when ``UMBRA_API_KEY`` is a key.
+
+    Empty when the variable is unset or is not an ``umbra_`` token. Callers
+    that talk to the hosted API merge this in. It is not added to the shared
+    session, which also fetches the public S3 archive.
+    """
+    raw = os.environ.get(API_KEY_CLIENT_ENV, "").strip()
+    if not raw.startswith(_KEY_PREFIX) or len(raw) > _TOKEN_MAX or any(ch.isspace() for ch in raw):
+        return {}
+    return {"Authorization": f"Bearer {raw}"}
+
+
+def network_key(value: str | None) -> str:
+    """The sign-up bucket: a full IPv4 address, or an IPv6 ``/64``.
+
+    An address that is already a ``/64`` stays that network. An
+    IPv4-mapped IPv6 address uses the IPv4 form. Anything that is not an
+    address (the TestClient ``"testclient"`` peer) is kept as given.
+    """
+    if not value:
+        return "unknown"
+    text = value.split("%", 1)[0].strip()
+    if not text:
+        return "unknown"
+    if "/" in text:
+        try:
+            parsed = ipaddress.ip_network(text, strict=False)
+        except ValueError:
+            return text
+        if parsed.version == 6:
+            collapsed = ipaddress.IPv6Network((parsed.network_address, 64), strict=False)
+            return f"{collapsed.network_address}/64"
+        return str(parsed.network_address)
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return text
+    if isinstance(ip, ipaddress.IPv6Address):
+        mapped = ip.ipv4_mapped
+        if mapped is not None:
+            return str(mapped)
+        collapsed = ipaddress.IPv6Network((ip, 64), strict=False)
+        return f"{collapsed.network_address}/64"
+    return str(ip)
+
+
 def _stamp(moment: float) -> str:
     return datetime.fromtimestamp(moment, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _day(moment: float) -> str:
-    return datetime.fromtimestamp(moment, timezone.utc).strftime("%Y-%m-%d")
 
 
 def _optional_text(value: Any, field: str) -> str | None:
@@ -204,15 +190,19 @@ def _optional_text(value: Any, field: str) -> str | None:
     text = value.strip()
     if not text:
         return None
-    if len(text) > _OPTIONAL_MAX or any(ord(ch) < 32 for ch in text):
-        raise SignupError(f"{field} must be a single line of at most {_OPTIONAL_MAX} characters.")
+    if len(text) > _OPTIONAL_MAX or not text.isprintable():
+        raise SignupError(
+            f"{field} must be a single printable line of at most {_OPTIONAL_MAX} characters."
+        )
     return text
 
 
 def normalize_email(value: str) -> str:
     """Strip and lowercase. Raises :class:`SignupError` when it is not an address."""
+    if not isinstance(value, str):
+        raise SignupError("email is not a valid address.")
     text = value.strip().lower()
-    if not text or len(text) > _EMAIL_MAX or not _EMAIL.fullmatch(text):
+    if not text or len(text) > _EMAIL_MAX or not text.isprintable() or not _EMAIL.fullmatch(text):
         raise SignupError("email is not a valid address.")
     return text
 
@@ -224,8 +214,6 @@ def signup_from_mapping(data: Mapping[str, Any]) -> Signup:
     email = data.get("email")
     if email is None or email == "":
         raise SignupError("email is required.")
-    if not isinstance(email, str):
-        raise SignupError("email is not a valid address.")
     return Signup(
         email=normalize_email(email),
         name=_optional_text(data.get("name"), "name"),
@@ -236,7 +224,7 @@ def signup_from_mapping(data: Mapping[str, Any]) -> Signup:
 
 @dataclass(frozen=True)
 class Signup:
-    """What a sign-up is allowed to record. No address, no secret."""
+    """What a sign-up is allowed to record."""
 
     email: str
     name: str | None
@@ -255,18 +243,21 @@ class ApiKeyRecord:
     intended_use: str | None
     created_at: str
     revoked: bool
-    last_used: str | None
+    signup_net: str
 
     @property
     def key_id(self) -> str:
         return key_id_for(self.digest)
 
     def public_row(self) -> dict[str, Any]:
-        """Email, created date, and whether it is revoked. No hash."""
+        """Email, created date, status fields, and the optional text. No hash."""
         return {
             "email": self.email,
             "created_at": self.created_at,
             "revoked": self.revoked,
+            "name": self.name,
+            "organization": self.organization,
+            "intended_use": self.intended_use,
         }
 
 
@@ -274,11 +265,11 @@ class ApiKeyRecord:
 class KeyAuth:
     """What a presented credential resolved to.
 
-    ``presented`` is false when the request carried neither ``Authorization:
-    Bearer`` nor ``X-API-Key``. ``status`` is ``anonymous``, ``ok``,
-    ``invalid``, or ``revoked``. ``key_id`` is the log prefix when the
-    token could be hashed. ``rate_identity`` is set only for a valid key;
-    invalid and revoked credentials are not given that key's bucket.
+    ``presented`` is true only for ``Authorization: Bearer umbra_...``.
+    Any other ``Authorization`` value is ``anonymous``. ``status`` is
+    ``anonymous``, ``ok``, ``invalid``, or ``revoked``. ``key_id`` is the
+    log prefix when the token could be hashed. ``rate_identity`` is set
+    only for a valid key.
     """
 
     presented: bool
@@ -302,24 +293,19 @@ def _split_bearer(value: str) -> tuple[bool, str]:
 def read_presented_token(headers: Mapping[str, Any]) -> tuple[str, str | None]:
     """``(absent|invalid|token, token)``.
 
-    Absent means the client did not try to authenticate. Invalid means they
-    did, but the headers disagree, the token is empty, or it is too long to
-    be a key we issued. A token is returned only when there is one candidate.
+    Only ``Authorization: Bearer umbra_...`` is a key. A missing header,
+    a non-Bearer scheme, and a Bearer token that does not start with
+    ``umbra_`` are absent, and the request stays on the anonymous bucket.
+    ``invalid`` is an ``umbra_`` token that is empty of a usable value or
+    too long to be a key this server issued.
     """
-    has_api = "x-api-key" in headers
-    raw_api = headers.get("x-api-key")
-    api = raw_api.strip() if isinstance(raw_api, str) else ""
-    raw_auth = headers.get("authorization")
-    bearer_present = False
-    bearer = ""
-    if isinstance(raw_auth, str):
-        bearer_present, bearer = _split_bearer(raw_auth)
-    if not has_api and not bearer_present:
+    raw = headers.get("authorization")
+    if not isinstance(raw, str):
         return "absent", None
-    if has_api and bearer_present and api != bearer:
-        return "invalid", None
-    token = api if has_api else bearer
-    if not token or len(token) > _TOKEN_MAX or any(ch.isspace() for ch in token):
+    bearer_present, token = _split_bearer(raw)
+    if not bearer_present or not token.startswith(_KEY_PREFIX):
+        return "absent", None
+    if len(token) > _TOKEN_MAX or any(ch.isspace() for ch in token):
         return "invalid", None
     return "token", token
 
@@ -343,344 +329,219 @@ def issued_document(secret: str, record: ApiKeyRecord) -> dict[str, str]:
     }
 
 
-def signup_form_html(*, error: str | None = None) -> str:
-    """The sign-up form. No script, no third-party asset."""
-    alert = ""
-    if error:
-        alert = f'<p role="alert">{html.escape(error)}</p>'
-    return (
-        "<!DOCTYPE html>\n"
-        '<html lang="en">\n'
-        "<head>\n"
-        '<meta charset="utf-8">\n'
-        "<title>Umbra open-data API key</title>\n"
-        "</head>\n"
-        "<body>\n"
-        "<main>\n"
-        "<h1>Request an API key</h1>\n"
-        "<p>A key raises the rate limit on the hosted API at "
-        '<a href="https://api.umbra-py.space/">api.umbra-py.space</a>. '
-        "The key is shown once. The server stores a hash of it, plus the "
-        "email and any optional fields below. It does not store your address. "
-        "No verification email is sent.</p>\n"
-        f"{alert}"
-        '<form method="post" action="/keys">\n'
-        '<p><label>Email<br><input name="email" type="email" required '
-        'autocomplete="email" maxlength="254"></label></p>\n'
-        '<p><label>Name (optional)<br><input name="name" autocomplete="name" '
-        'maxlength="200"></label></p>\n'
-        '<p><label>Organization (optional)<br><input name="organization" '
-        'maxlength="200"></label></p>\n'
-        '<p><label>Intended use (optional)<br><input name="intended_use" '
-        'maxlength="200"></label></p>\n'
-        '<p><button type="submit">Create key</button></p>\n'
-        "</form>\n"
-        "<p>Limits and a Python example are on "
-        '<a href="https://umbra-py.space/hosted-limits/">the hosted limits page</a>.</p>\n'
-        "</main>\n"
-        "</body>\n"
-        "</html>\n"
-    )
-
-
-def signup_result_html(*, secret: str, email: str) -> str:
-    """The one page that contains the secret. A later GET of the form does not."""
-    return (
-        "<!DOCTYPE html>\n"
-        '<html lang="en">\n'
-        "<head>\n"
-        '<meta charset="utf-8">\n'
-        "<title>API key created</title>\n"
-        "</head>\n"
-        "<body>\n"
-        "<main>\n"
-        "<h1>Copy this key now</h1>\n"
-        "<p>It is shown only once and cannot be recovered. "
-        "Send it as <code>Authorization: Bearer</code> or <code>X-API-Key</code>.</p>\n"
-        f"<p><code>{html.escape(secret)}</code></p>\n"
-        f"<p>Registered to {html.escape(email)}.</p>\n"
-        "</main>\n"
-        "</body>\n"
-        "</html>\n"
-    )
-
-
-def _record_from_json(raw: Any) -> ApiKeyRecord | None:
-    """One file entry, or ``None`` when it is not a key we can trust."""
-    if not isinstance(raw, dict):
-        return None
-    digest = raw.get("digest")
-    email = raw.get("email")
-    created = raw.get("created_at")
-    revoked = raw.get("revoked")
-    if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
-        return None
-    if not isinstance(email, str):
-        return None
-    try:
-        email = normalize_email(email)
-    except SignupError:
-        return None
-    if not isinstance(created, str) or not _ISO_STAMP.fullmatch(created):
-        return None
-    if not isinstance(revoked, bool):
-        return None
-    last_used = raw.get("last_used")
-    if last_used is not None and (not isinstance(last_used, str) or not _DAY.fullmatch(last_used)):
-        return None
-    try:
-        name = _optional_text(raw.get("name"), "name")
-        organization = _optional_text(raw.get("organization"), "organization")
-        intended = _optional_text(raw.get("intended_use"), "intended_use")
-    except SignupError:
-        return None
+def _record_from_row(row: sqlite3.Row) -> ApiKeyRecord:
     return ApiKeyRecord(
-        digest=digest,
-        email=email,
-        name=name,
-        organization=organization,
-        intended_use=intended,
-        created_at=created,
-        revoked=revoked,
-        last_used=last_used,
+        digest=row["digest"],
+        email=row["email"],
+        name=row["name"],
+        organization=row["organization"],
+        intended_use=row["intended_use"],
+        created_at=row["created_at"],
+        revoked=bool(row["revoked"]),
+        signup_net=row["signup_net"],
     )
 
 
 class ApiKeyStore:
-    """Keys in memory, mirrored to an atomic JSON file.
+    """Keys in a SQLite file. Every read and revoke hits that file.
 
-    Create and revoke write before they return, so a key that was shown to
-    a caller is on disk. ``last_used`` advances at most once per UTC day and
-    writes then. A file that cannot be read is moved aside; it is not
-    overwritten with an empty list.
+    There is no in-memory copy that a later write could flush over a
+    revoke another process has committed. Create inserts one row.
+    Revoke updates that row's flag. Authenticate selects it.
     """
 
     def __init__(
         self,
         path: str | os.PathLike[str],
         *,
-        pepper: str | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self.path = Path(path)
-        self.pepper = configured_pepper() if pepper is None else (pepper.strip() or None)
         self._clock = clock or time.time
-        self._lock = threading.Lock()
-        self._by_digest: dict[str, ApiKeyRecord] = {}
-        self._persist = True
-        self._load()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        conn = self._connect()
+        try:
+            conn.execute(_SCHEMA)
+        finally:
+            conn.close()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=_DB_TIMEOUT_S, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        return conn
 
     def authenticate(self, headers: Mapping[str, Any]) -> KeyAuth:
-        """Resolve ``Authorization: Bearer`` or ``X-API-Key``. Does not write."""
+        """Resolve ``Authorization: Bearer umbra_...``. Does not write."""
         kind, token = read_presented_token(headers)
         if kind == "absent":
             return KeyAuth(False, "anonymous", None, None, None)
         if kind != "token" or token is None:
             return KeyAuth(True, "invalid", None, None, None)
-        digest = digest_key(token, self.pepper)
+        digest = digest_key(token)
         key_id = key_id_for(digest)
-        with self._lock:
-            record = self._by_digest.get(digest)
-        if record is None:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT * FROM keys WHERE digest = ?", (digest,)).fetchone()
+        finally:
+            conn.close()
+        if row is None:
             return KeyAuth(True, "invalid", key_id, None, None)
+        record = _record_from_row(row)
         if record.revoked:
             return KeyAuth(True, "revoked", record.key_id, None, record)
         hexpart = digest.split(":", 1)[1]
         return KeyAuth(True, "ok", record.key_id, f"key:{hexpart}", record)
 
-    def touch(self, record: ApiKeyRecord) -> None:
-        """Remember that ``record`` was used today. One write per key per UTC day."""
-        today = _day(self._clock())
-        with self._lock:
-            current = self._by_digest.get(record.digest)
-            if current is None or current.revoked or current.last_used == today:
-                return
-            previous = current.last_used
-            current.last_used = today
-            try:
-                self._write_locked()
-            except UmbraError:
-                current.last_used = previous
-                logger.warning("api key last_used could not be saved")
-
-    def create(self, signup: Signup) -> tuple[str, ApiKeyRecord]:
+    def create(self, signup: Signup, *, signup_net: str) -> tuple[str, ApiKeyRecord]:
         """Mint a key, store only its hash, and return the secret once.
 
-        The write finishes before this returns. A disk error rolls the new
-        row back and raises :class:`~umbra_py.exceptions.UmbraError`, and the
-        secret is not returned.
+        ``signup_net`` is the caller address. It is stored as an IPv4
+        address or an IPv6 ``/64``. The insert and the active-key counts
+        share one write transaction. A cap or a disk error returns no secret.
         """
+        net = network_key(signup_net)
+        try:
+            email = normalize_email(signup.email)
+        except SignupError as exc:
+            raise UmbraError(str(exc)) from exc
         secret = mint_secret()
-        digest = digest_key(secret, self.pepper)
+        digest = digest_key(secret)
+        created = _stamp(self._clock())
+        conn = self._connect()
+        try:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                email_n = conn.execute(
+                    "SELECT COUNT(*) FROM keys WHERE email = ? AND revoked = 0",
+                    (email,),
+                ).fetchone()[0]
+                if email_n >= ACTIVE_KEYS_PER_EMAIL:
+                    conn.execute("ROLLBACK")
+                    raise KeyCapError(
+                        f"This email already has {ACTIVE_KEYS_PER_EMAIL} active API keys."
+                    )
+                net_n = conn.execute(
+                    "SELECT COUNT(*) FROM keys WHERE signup_net = ? AND revoked = 0",
+                    (net,),
+                ).fetchone()[0]
+                if net_n >= ACTIVE_KEYS_PER_NET:
+                    conn.execute("ROLLBACK")
+                    raise KeyCapError(
+                        f"This network already has {ACTIVE_KEYS_PER_NET} active API keys."
+                    )
+                conn.execute(
+                    "INSERT INTO keys (digest, email, name, organization, intended_use, "
+                    "created_at, revoked, signup_net) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+                    (
+                        digest,
+                        email,
+                        signup.name,
+                        signup.organization,
+                        signup.intended_use,
+                        created,
+                        net,
+                    ),
+                )
+                conn.execute("COMMIT")
+            except KeyCapError:
+                raise
+            except sqlite3.Error as exc:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise UmbraError("API keys could not be saved.") from exc
+        finally:
+            conn.close()
         record = ApiKeyRecord(
             digest=digest,
-            email=signup.email,
+            email=email,
             name=signup.name,
             organization=signup.organization,
             intended_use=signup.intended_use,
-            created_at=_stamp(self._clock()),
+            created_at=created,
             revoked=False,
-            last_used=None,
+            signup_net=net,
         )
-        with self._lock:
-            self._by_digest[digest] = record
-            try:
-                self._write_locked()
-            except UmbraError:
-                self._by_digest.pop(digest, None)
-                raise
         logger.info(json.dumps({"msg": "api_key_created", "key_id": record.key_id}))
         return secret, record
 
     def list_public(self) -> list[dict[str, Any]]:
-        """Email, created date, and revoked. Sorted by created date. No hash."""
-        with self._lock:
-            rows = [record.public_row() for record in self._by_digest.values()]
-        rows.sort(key=lambda row: (row["created_at"], row["email"]))
-        return rows
+        """Operator rows. Sorted by created date. No hash and no network."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT email, created_at, revoked, name, organization, intended_use "
+                "FROM keys ORDER BY created_at, email"
+            ).fetchall()
+        finally:
+            conn.close()
+        return [
+            {
+                "email": row["email"],
+                "created_at": row["created_at"],
+                "revoked": bool(row["revoked"]),
+                "name": row["name"],
+                "organization": row["organization"],
+                "intended_use": row["intended_use"],
+            }
+            for row in rows
+        ]
 
     def revoke(self, email: str, *, created_at: str | None = None) -> list[ApiKeyRecord]:
         """Revoke one active key, or the only active key for ``email``.
 
-        Several active keys and no ``created_at`` raises
-        :class:`~umbra_py.exceptions.UmbraError` and changes nothing. The
-        message names the email and the created dates, not the hashes.
+        The row is read and updated in the database. Several active keys
+        and no ``created_at`` raises :class:`~umbra_py.exceptions.UmbraError`
+        and changes nothing. The message names the email and the created
+        dates, not the hashes.
         """
         try:
             normalized = normalize_email(email)
         except SignupError as exc:
             raise UmbraError(str(exc)) from exc
-        with self._lock:
-            active = [
-                record
-                for record in self._by_digest.values()
-                if record.email == normalized and not record.revoked
-            ]
-            if created_at is not None:
-                active = [record for record in active if record.created_at == created_at]
-            if not active:
-                raise UmbraError(f"No active key for {normalized}.")
-            if created_at is None and len(active) > 1:
-                dates = ", ".join(
-                    record.created_at for record in sorted(active, key=lambda item: item.created_at)
-                )
-                raise UmbraError(
-                    f"More than one active key for {normalized}.",
-                    hint=f"Pass --created with one of: {dates}",
-                )
-            for record in active:
-                record.revoked = True
+        conn = self._connect()
+        try:
             try:
-                self._write_locked()
+                conn.execute("BEGIN IMMEDIATE")
+                found = conn.execute(
+                    "SELECT * FROM keys WHERE email = ? AND revoked = 0 ORDER BY created_at",
+                    (normalized,),
+                ).fetchall()
+                if created_at is not None:
+                    found = [row for row in found if row["created_at"] == created_at]
+                if not found:
+                    conn.execute("ROLLBACK")
+                    raise UmbraError(f"No active key for {normalized}.")
+                if created_at is None and len(found) > 1:
+                    dates = ", ".join(row["created_at"] for row in found)
+                    conn.execute("ROLLBACK")
+                    raise UmbraError(
+                        f"More than one active key for {normalized}.",
+                        hint=f"Pass --created with one of: {dates}",
+                    )
+                target = found[0]["digest"]
+                updated = conn.execute(
+                    "UPDATE keys SET revoked = 1 WHERE digest = ? AND revoked = 0",
+                    (target,),
+                ).rowcount
+                if updated != 1:
+                    conn.execute("ROLLBACK")
+                    raise UmbraError(f"No active key for {normalized}.")
+                conn.execute("COMMIT")
             except UmbraError:
-                for record in active:
-                    record.revoked = False
                 raise
-            revoked = list(active)
-        for record in revoked:
-            logger.info(json.dumps({"msg": "api_key_revoked", "key_id": record.key_id}))
-        return revoked
-
-    def _snapshot_locked(self) -> dict[str, Any]:
-        records = sorted(self._by_digest.values(), key=lambda record: record.created_at)
-        return {
-            "version": _FILE_VERSION,
-            "keys": [
-                {
-                    "digest": record.digest,
-                    "email": record.email,
-                    "name": record.name,
-                    "organization": record.organization,
-                    "intended_use": record.intended_use,
-                    "created_at": record.created_at,
-                    "revoked": record.revoked,
-                    "last_used": record.last_used,
-                }
-                for record in records
-            ],
-        }
-
-    def _load(self) -> None:
-        path = self.path
-        if not path.is_file():
-            return
-        try:
-            if path.stat().st_size > _MAX_FILE_BYTES:
-                self._quarantine("too large")
-                return
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            self._quarantine("unreadable")
-            return
-        if not isinstance(raw, dict) or raw.get("version") != _FILE_VERSION:
-            self._quarantine("unreadable")
-            return
-        entries = raw.get("keys")
-        if not isinstance(entries, list):
-            self._quarantine("unreadable")
-            return
-        loaded: dict[str, ApiKeyRecord] = {}
-        for entry in entries:
-            record = _record_from_json(entry)
-            if record is None or record.digest in loaded:
-                self._quarantine("unreadable")
-                self._by_digest = {}
-                return
-            loaded[record.digest] = record
-        self._by_digest = loaded
-
-    def _quarantine(self, reason: str) -> None:
-        path = self.path
-        if not path.is_file():
-            return
-        stamp = datetime.fromtimestamp(self._clock(), timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        dest = path.with_name(f"{path.name}.bad-{stamp}")
-        n = 0
-        while dest.exists():
-            n += 1
-            dest = path.with_name(f"{path.name}.bad-{stamp}-{n}")
-        try:
-            os.replace(path, dest)
-        except OSError:
-            logger.warning("api key file is %s and could not be moved aside", reason)
-            self._persist = False
-            return
-        logger.warning("api key file is %s; moved it aside and starting empty", reason)
-
-    def _write_locked(self) -> None:
-        if not self._persist:
-            raise UmbraError(
-                "API keys could not be saved.",
-                hint="The existing key file could not be moved aside.",
-            )
-        path = self.path
-        document = self._snapshot_locked()
-        blob = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        if len(blob) > _MAX_FILE_BYTES:
-            raise UmbraError("API keys could not be saved.", hint="The key file would exceed 1 MB.")
-        tmp: Path | None = None
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-            tmp = Path(tmp_name)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(blob)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, path)
-            tmp = None
-        except OSError as exc:
-            if tmp is not None:
+            except sqlite3.Error as exc:
                 try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
                     pass
-            raise UmbraError(
-                "API keys could not be saved.",
-                hint="The key file sits beside the catalog index on the data volume.",
-            ) from exc
-
-
-def authenticate_headers(headers: Mapping[str, Any], store: ApiKeyStore) -> KeyAuth:
-    """:meth:`ApiKeyStore.authenticate` for call sites that already hold the store."""
-    return store.authenticate(headers)
+                raise UmbraError("API keys could not be saved.") from exc
+        finally:
+            conn.close()
+        record = _record_from_row(found[0])
+        record.revoked = True
+        logger.info(json.dumps({"msg": "api_key_revoked", "key_id": record.key_id}))
+        return [record]

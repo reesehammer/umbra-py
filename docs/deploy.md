@@ -188,13 +188,6 @@ All behaviour is driven by environment variables (set them in the compose file's
 | `UMBRA_WATCHDOG_GRACE_S` | `120` | Startup window during which silence is ignored. |
 | `UMBRA_TRUSTED_PROXY_HOPS` | `1` | Rightmost `X-Forwarded-For` hops used when `X-Real-IP` is absent. Railway does not promise a hop count; leave the default. |
 | `UMBRA_PUBLIC_BASE_URL` | unset | Optional `http(s)://host[:port]` origin for STAC links on `--public` only. A trailing slash is stripped; any other value is ignored. Unset, `--public` uses `X-Forwarded-Proto` and `X-Forwarded-Host` or `Host` when the peer is not loopback. |
-| `UMBRA_API_KEY_RATE_LIMIT` | `600` | Sustained requests per minute for one valid API key on `--public`. Anonymous traffic stays at 120/min. |
-| `UMBRA_API_KEY_BURST` | `64` | Burst for that key, capped at the sustained limit. |
-| `UMBRA_API_KEY_CONCURRENCY` | `32` | Catalog reads one key may hold at once. |
-| `UMBRA_API_KEY_PEPPER` | unset | Optional HMAC pepper for stored key hashes. Unset stores SHA-256. Changing it invalidates existing keys. |
-| `UMBRA_SIGNUP_RATE_LIMIT` | `5` | Successful `POST /keys` creates per IP per window. |
-| `UMBRA_SIGNUP_WINDOW_S` | `3600` | Sign-up window, in seconds. |
-| `UMBRA_SIGNUP_BURST` | `3` | Sign-up burst, capped at the sustained limit. |
 
 If the first-boot fetch fails (e.g. no outbound network), the entrypoint falls
 back to a live S3 walk so the server still answers.
@@ -440,6 +433,10 @@ sidecar, across deploys; size it with [Volume sizing](#volume-sizing). Do **not*
 put `VOLUME ["/data"]` in the Dockerfile — Railway's Metal builder rejects it
 even when a Railway Volume is attached. The volume itself is root-owned; the
 entrypoint `chown`s it and drops to `umbra` so `catalog.db` can be written.
+The same directory holds `api-keys.db` when someone requests a key.
+`umbra keys export` writes CSV or JSON of the email, the created date, and
+the status. It does not write the hash, the secret, or the sign-up network.
+That file is a list of email addresses. Leave it on the volume.
 
 `*.railway.internal` is Railway's **private** mesh DNS — only other services in
 the same project can reach it. Claude, the Anthropic directory, and

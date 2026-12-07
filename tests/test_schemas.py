@@ -1420,14 +1420,14 @@ def test_issued_api_key_matches_the_contract():
     from umbra_py.api_keys import ApiKeyRecord, digest_key, issued_document
 
     record = ApiKeyRecord(
-        digest=digest_key("umbra_not-this-secret", None),
+        digest=digest_key("umbra_not-this-secret"),
         email="ada@example.com",
         name=None,
         organization=None,
         intended_use=None,
         created_at="2026-11-25T16:43:00Z",
         revoked=False,
-        last_used=None,
+        signup_net="203.0.113.9",
     )
     payload = issued_document("umbra_" + "a" * 32, record)
     _check("api-key-issued.schema.json", payload)
