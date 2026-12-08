@@ -66,18 +66,23 @@ that is still fetching).
 
 ## Rate limit
 
-**120 requests per minute**, sustained, per client IP, with a **burst of 16**.
+**120 requests per minute**, sustained, per client IP, with a **burst of 16**,
+for a request that does not send an API key.
 That is a token bucket. `PUBLIC_RATE_LIMIT` tokens refill across the
 60-second window (`PUBLIC_RATE_WINDOW_S`); the bucket holds
 `PUBLIC_RATE_BURST` tokens. A client may
 spend the burst at once, including several `/search` calls in parallel, and
 then continues at about 2 requests per second. The average stays 120
 requests per minute. A `--rate-limit` lower than the burst uses that lower
-number as the burst. `--rate-limit 0` disables the limit.
+number as the burst. `--rate-limit 0` disables the limit, including the
+higher key bucket.
 
-A client is the address Railway's edge accepted. `--public` reads
-`X-Real-IP` and ignores `Authorization`. A bearer token is not a separate
-bucket. `X-Forwarded-For` is only the fallback: the rightmost
+A client with no API key is the address Railway's edge accepted. `--public`
+reads `X-Real-IP`. Only `Authorization: Bearer umbra_...` is a separate
+bucket, described below. Any other `Authorization` value, including a
+bearer token that does not start with `umbra_`, stays on this per-IP
+bucket. An unknown or revoked `umbra_` key is HTTP 401. `X-Forwarded-For`
+is only the fallback: the rightmost
 `UMBRA_TRUSTED_PROXY_HOPS` entries (default 1), never the leftmost.
 Railway overwrites `X-Real-IP` and does not promise a fixed hop count, so
 leave that fallback at the default. IPv4 is the full address. IPv6 collapses
@@ -91,17 +96,119 @@ Over the cap the response is HTTP 429, body `RateLimited`. `message` states
 the sustained rate and the burst (`sustained 120 requests/min per IP, burst
 16`). `hint` says to call serially or back off and honor `Retry-After`
 (integer seconds until one token is free), or to run `umbra index fetch` and
-search locally, which has no rate limit. `X-RateLimit-Limit` is the sustained
+search locally, which has no rate limit. On this host the anonymous 429 also
+points at `POST /keys`:
+
+```bash
+curl -sS -X POST https://api.umbra-py.space/keys \
+  -H 'content-type: application/json' \
+  -d '{"email":"you@example.com"}'
+```
+
+`X-RateLimit-Limit` is the sustained
 allowance. `X-RateLimit-Remaining` is whole tokens left in the bucket. The
 bucket is per process. A request body over 1 MiB counts as well (HTTP 413,
-or 429 when that hit crosses the cap).
+or 429 when that hit crosses the cap). `X-RateLimit-Limit` and
+`X-RateLimit-Remaining` are the allowance of the tier that accepted the
+request: the per-IP bucket, or the per-key bucket when the key is valid.
+
+## API keys
+
+A key is optional. Anonymous calls keep the per-IP limit above. A valid
+`Authorization: Bearer umbra_...` key gets its own token bucket: **600
+requests per minute** sustained and a **burst of 64**. That is what a short
+script needs: about 10 `/search` calls a second, or about 23 calls in a
+couple of seconds, fits in the burst, and a scrape that stays over 600 per
+minute still receives HTTP 429 with `Retry-After`. The in-flight cap stays
+**8**, the same as an anonymous client. The process-wide slot pool
+(`UMBRA_DB_CONCURRENCY`, default 4) is unchanged, so extra overlapping
+reads wait or receive HTTP 503 the same way an anonymous caller does once
+the process is full.
+
+`POST /keys` accepts JSON only. The secret is shown once. A client can also
+run `umbra keys request --email you@example.com`. Set `UMBRA_API_KEY` to
+that secret and the hosted smoke client sends it as `Authorization: Bearer`.
+The shared download session does not, because that session also fetches the
+public archive.
+
+```python
+import requests
+
+issued = requests.post(
+    "https://api.umbra-py.space/keys",
+    json={
+        "email": "you@example.com",
+        "name": "Ada",
+        "organization": "Example Lab",
+        "intended_use": "short bursts of /search for one site",
+    },
+    timeout=30,
+)
+issued.raise_for_status()
+key = issued.json()["key"]  # shown once
+
+response = requests.get(
+    "https://api.umbra-py.space/search",
+    params={"limit": 1},
+    headers={"Authorization": f"Bearer {key}"},
+    timeout=30,
+)
+response.raise_for_status()
+```
+
+Required field: `email` (checked as an address, at most 254 characters).
+Optional: `name`, `organization`, `intended_use`, each a single printable
+line of at most 200 characters. A body over 8192 bytes is HTTP 413. A
+non-JSON `Content-Type` is HTTP 415. Nothing else is stored. There is no
+mail provider on this host, so the address is not verified. The create
+response sends `Cache-Control: no-store`.
+
+The secret is in that create response and then nowhere else. `api-keys.db`
+sits beside `usage-stats.json` and `catalog.db` on the `/data` volume, so a
+redeploy keeps it. The database holds a SHA-256 of the secret, the email,
+the optional fields, `created_at`, whether the key is revoked, and the
+sign-up network (an IPv4 address or an IPv6 `/64`). It does not hold the
+secret. `umbra keys revoke` updates that row. The next request sees the
+revoke, and a later sign-up cannot clear it.
+
+An email may have **3** active keys. A network (one IPv4 address, or one
+IPv6 `/64`) may have **25** active keys. A further `POST /keys` is HTTP 409.
+Revoked keys do not count. Sign-up itself is limited on that same network:
+**5 accepted sign-up attempts per hour**, burst **3**. A failed email check does
+not spend that budget. The 429 names the sign-up cap and sends
+`Retry-After`. The anonymous request bucket still applies to `POST /keys`.
+
+`/stats` does not include emails or keys. A request with `X-Umbra-Smoke: 1`
+is still excluded from the counter.
+
+Request logs may include `key_id`, the first 12 hex digits of the hash.
+They keep `client_ip` and `client_net`. They do not include the secret or
+the email.
+
+Operators revoke and export keys on the host, not over HTTP:
+
+```text
+umbra keys revoke you@example.com --db /data/umbra-py/catalog.db
+umbra keys revoke you@example.com --created 2026-11-25T16:43:00Z --db /data/umbra-py/catalog.db
+umbra keys export --format csv --db /data/umbra-py/catalog.db
+umbra keys export --format json --db /data/umbra-py/catalog.db
+```
+
+`export` writes the email, the created date, `active` or `revoked`, and the
+optional name, organization, and intended use, as CSV or JSON. It does not
+print the secret, the hash, or the sign-up network. The export is a list of
+email addresses. Keep it on the host.
+`revoke` needs `--created` when that email has more than one active key.
+`--db` is the catalog index; the key database is `api-keys.db` in the same
+directory. Omit `--db` to use `UMBRA_INDEX_DB` or the shared index path.
 
 ## Concurrent catalog reads
 
-One client may hold **8** catalog reads at once (`PUBLIC_CLIENT_CONCURRENCY`).
+One client may hold **8** catalog reads at once
+(`PUBLIC_CLIENT_CONCURRENCY`). A valid API key uses that same cap.
 A further read is HTTP 429, body `RateLimited`, before it takes a database
 slot. `message` states that cap (and, when the token bucket is on, the
-sustained rate and burst). `hint` is the rate-limit hint: call serially or
+sustained rate and burst, for the tier that was used). `hint` is the rate-limit hint: call serially or
 back off and honor `Retry-After` (1 second), or run `umbra index fetch` and
 search locally. The process still runs `UMBRA_DB_CONCURRENCY` catalog reads
 at once (default 4). A read that finds every slot taken waits for one to
@@ -279,7 +386,7 @@ status and those headers with an empty body (`Content-Length` is the PNG size
 on 200) and counts toward the same limit. The URL is the item id, not a content
 hash, so the PNG is not marked `immutable`: a later sidecar can replace the
 bytes for that id. The same CORS headers as the rest of this API apply. Each
-GET counts toward the 120/min limit: a grid of N thumbnails costs N requests,
+GET counts toward the caller's limit (120/min anonymous, or the key's limit): a grid of N thumbnails costs N requests,
 so page modestly and rely on the one-day cache. It does not take one of the
 eight concurrent catalog-read slots (a browser fetches several images at once).
 
@@ -338,7 +445,9 @@ filters use `@message`. The same logger writes `mcp_request` (each
 `client_ip`. On this host that is `X-Real-IP`, or the trusted
 `X-Forwarded-For` hop (`UMBRA_TRUSTED_PROXY_HOPS`, default 1) when
 `X-Real-IP` is absent. `client_net` is only on `mcp_tool`, and it is the
-hash of that same address.
+hash of that same address. A request that authenticated an API key also
+records `key_id`, the first 12 hex digits of the key hash. `client_ip` and
+`client_net` stay. The secret and the email are not logged.
 
 A tool line has:
 
@@ -355,6 +464,7 @@ A tool line has:
 | `collection` | Present when `collection` or `collections` is a short token such as `umbra-open-data` |
 | `bbox`, `place` | True when that argument was set. The coordinates and the place name are not logged |
 | `client_net` | First 16 hex characters of SHA-256 over `24:<IPv4 /24>` or `64:<IPv6 /64>` of the same address `client_ip` records. An IPv4-mapped IPv6 address uses the IPv4 `/24`. The public host stores an IPv6 client as its `/64`, and that network hashes the same as any address inside it. The address is not logged. The same prefix hashes the same on every replica |
+| `key_id` | Present when the request authenticated an API key: the first 12 hex digits of the key hash. The secret is not logged |
 
 `level` is `error` when `outcome` is not `ok`, and `info` otherwise.
 `@level:error AND @message:mcp_tool` is the failed tool calls.

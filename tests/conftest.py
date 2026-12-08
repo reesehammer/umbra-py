@@ -60,5 +60,6 @@ def _clear_public_host_env(monkeypatch):
     for name in (
         "UMBRA_PUBLIC_BASE_URL",
         "UMBRA_TRUSTED_PROXY_HOPS",
+        "UMBRA_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)

@@ -7,6 +7,7 @@ retry timing stays out of the suite.
 from __future__ import annotations
 
 import json
+import runpy
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -148,6 +149,50 @@ def test_main_prints_the_core_when_the_probe_succeeds(monkeypatch, capsys):
     )
     assert main() == 0
     assert "search_catalog" in capsys.readouterr().out
+
+
+def test_script_probe_sends_a_clean_api_key(monkeypatch):
+    """healthz.yml runs this file with python3, not as an installed package."""
+    script = Path(__file__).resolve().parents[1] / "src" / "umbra_py" / "mcp_smoke.py"
+    seen: dict[str, str | None] = {}
+
+    class _Resp:
+        def read(self) -> bytes:
+            tools = [{"name": name} for name in STABLE_CORE]
+            return json.dumps({"result": {"tools": tools}}).encode()
+
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *exc: object) -> bool:
+            return False
+
+    def opener(request: urllib.request.Request, timeout: float = 0) -> _Resp:
+        assert timeout > 0
+        seen["auth"] = request.get_header("Authorization")
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", opener)
+
+    def run(key: str | None) -> None:
+        if key is None:
+            monkeypatch.delenv("UMBRA_API_KEY", raising=False)
+        else:
+            monkeypatch.setenv("UMBRA_API_KEY", key)
+        with pytest.raises(SystemExit) as caught:
+            runpy.run_path(str(script), run_name="__main__")
+        assert caught.value.code == 0
+
+    run("umbra_clientkey")
+    assert seen["auth"] == "Bearer umbra_clientkey"
+    run("not-a-key")
+    assert seen["auth"] is None
+    run("umbra_has space")
+    assert seen["auth"] is None
+    run("umbra_" + ("x" * 195))
+    assert seen["auth"] is None
+    run(None)
+    assert seen["auth"] is None
 
 
 def test_assert_fails_when_a_stable_name_never_appears():

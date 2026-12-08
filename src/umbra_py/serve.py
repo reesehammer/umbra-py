@@ -152,8 +152,9 @@ Run it with ``umbra serve`` (needs the ``serve`` extra:
 community instance: STAC search and Streamable HTTP MCP on one process
 (``POST /mcp``), on-demand artifacts off so this host does not proxy Umbra
 COGs, the baked-thumbnail route left on (a local PNG, not a render), a
-per-client request cap, CC-BY license headers, and a refuse of Canopy / model
-keys and of a live S3 walk. Railway's start command is that flag.
+per-client request cap, optional API keys on a higher limit, CC-BY license
+headers, and a refuse of Canopy / model keys and of a live S3 walk.
+Railway's start command is that flag.
 """
 
 from __future__ import annotations
@@ -181,6 +182,23 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ._geometry import Geometry, parse_geometry
+from .api_keys import (
+    API_KEY_BURST,
+    API_KEY_RATE_LIMIT,
+    SIGNUP_BURST,
+    SIGNUP_MAX_BODY_BYTES,
+    SIGNUP_RATE_LIMIT,
+    SIGNUP_WINDOW_S,
+    ApiKeyStore,
+    KeyCapError,
+    SignupError,
+    issued_document,
+    keys_path_for,
+    network_key,
+    read_presented_token,
+    signup_from_mapping,
+    unauthorized_body,
+)
 from .catalog import DateLike, _coerce_date
 from .constants import (
     ASSET_SCHEMA_FIELD,
@@ -441,6 +459,22 @@ CORS_EXPOSE_HEADERS = (
     "X-Umbra-Attribution",
     "X-Umbra-License",
 )
+
+
+def _cors_origin_headers() -> dict[str, str]:
+    """The same allow-origin the CORS middleware stamps on a normal response.
+
+    The guard and the body-size check return before that middleware runs, so
+    a 401, 429, or 413 they build themselves has to carry the header.
+    """
+    origin = CORS_ALLOW_ORIGINS[0] if CORS_ALLOW_ORIGINS else "*"
+    return {"Access-Control-Allow-Origin": origin}
+
+
+def _cors_origin_bytes() -> tuple[bytes, bytes]:
+    origin = CORS_ALLOW_ORIGINS[0] if CORS_ALLOW_ORIGINS else "*"
+    return (b"access-control-allow-origin", origin.encode("ascii"))
+
 
 #: Env vars a public instance must not hold. Canopy is the commercial archive
 #: (don't position against it); model keys would turn MCP's
@@ -2794,6 +2828,14 @@ def _pace_hint(retry_after: int) -> str:
     )
 
 
+_ANON_KEY_HINT = (
+    "For a higher limit, POST /keys: "
+    "curl -sS -X POST https://api.umbra-py.space/keys "
+    "-H 'content-type: application/json' "
+    """-d '{"email":"you@example.com"}'."""
+)
+
+
 def in_flight_limited_body(
     limit: int, *, scope: str, limiter: RateLimiter | None = None
 ) -> dict[str, str]:
@@ -2994,13 +3036,16 @@ def public_client_ip(peer: str | None, headers: Mapping[str, str]) -> str:
 
 
 def rate_limit_identity(request: Any, *, public: bool) -> str:
-    """Bucket key for the per-client request cap.
+    """Bucket key for an anonymous request.
 
-    Public mode ignores ``Authorization``. A bearer token is not
-    authentication on that host, and a new token per request was a new
-    bucket. The address is whatever :func:`public_client_ip` stored on
-    ``request.client``. Other modes keep :func:`client_identity` (bearer,
-    then the socket peer) so a local ``--rate-limit`` still separates tokens.
+    On the public host this is the edge's client address
+    (:func:`public_client_ip` on ``request.client``). A valid
+    ``Authorization: Bearer umbra_...`` key does not use this identity; it
+    has its own bucket. Any other ``Authorization`` value, including a
+    bearer token that does not start with ``umbra_``, stays on this
+    bucket. An unknown or revoked ``umbra_`` key is HTTP 401.
+    Other modes keep :func:`client_identity` (bearer, then the socket peer)
+    so a local ``--rate-limit`` still separates tokens.
     """
     if public:
         client = getattr(request, "client", None)
@@ -3191,9 +3236,12 @@ class InFlightClientMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
-        client = scope.get("client")
-        host = client[0] if client else None
-        token = _inflight_client.set(f"ip:{host or 'unknown'}")
+        identity = scope.get("umbra.rate_identity")
+        if not isinstance(identity, str) or not identity:
+            client = scope.get("client")
+            host = client[0] if client else None
+            identity = f"ip:{host or 'unknown'}"
+        token = _inflight_client.set(identity)
         try:
             await self.app(scope, receive, send)
         finally:
@@ -3230,27 +3278,37 @@ class BodyLimitMiddleware:
         A body that is never parsed still counts, so a client cannot dodge the
         limiter by sending only oversized requests. The limiter's normal path
         does not also count it: this middleware returns before the route.
+        The charge is the anonymous per-IP bucket. Key auth stays in the guard.
         """
-        if self.limiter is not None:
-            client = scope.get("client")
-            host = client[0] if client else None
-            allowed, _remaining, retry_after = self.limiter.hit(f"ip:{host or 'unknown'}")
-            if not allowed:
-                payload = json.dumps(self.limiter.rejection(retry_after, scope="IP")).encode(
-                    "utf-8"
-                )
-                await _send_json(
-                    send,
-                    429,
-                    payload,
-                    extra_headers=[
-                        (b"retry-after", str(retry_after).encode("ascii")),
-                        (b"x-ratelimit-limit", str(self.limiter.limit).encode("ascii")),
-                        (b"x-ratelimit-remaining", b"0"),
-                    ],
-                )
-                return
-        await _send_json(send, 413, _too_large_body())
+        client = scope.get("client")
+        host = client[0] if client else None
+        if self.limiter is not None and not await self._spend(
+            send, self.limiter, f"ip:{host or 'unknown'}", "IP"
+        ):
+            return
+        await _send_json(send, 413, _too_large_body(), extra_headers=[_cors_origin_bytes()])
+
+    async def _spend(self, send: Any, limiter: RateLimiter, identity: str, scope_name: str) -> bool:
+        """Record one hit. False when the 429 was already sent."""
+        allowed, _remaining, retry_after = limiter.hit(identity)
+        if allowed:
+            return True
+        body = limiter.rejection(retry_after, scope=scope_name)
+        if scope_name == "IP":
+            body = {**body, "hint": f"{body['hint']} {_ANON_KEY_HINT}"}
+        payload = json.dumps(body).encode("utf-8")
+        await _send_json(
+            send,
+            429,
+            payload,
+            extra_headers=[
+                (b"retry-after", str(retry_after).encode("ascii")),
+                (b"x-ratelimit-limit", str(limiter.limit).encode("ascii")),
+                (b"x-ratelimit-remaining", b"0"),
+                _cors_origin_bytes(),
+            ],
+        )
+        return False
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") != "http" or scope.get("method") in {"GET", "HEAD", "OPTIONS"}:
@@ -3794,6 +3852,12 @@ _JOB_RESPONSE = _json_response(
     "RenderJob", "Render queued; poll the `self` link until `status` leaves `queued`/`running`."
 )
 
+#: ``POST /keys``. The secret is in this response only.
+_KEY_RESPONSE = _json_response(
+    "ApiKeyIssued",
+    "The new API key. Shown once; only a hash is stored.",
+)
+
 #: ``GET /stats``. The same committed contract the docs site reads.
 _STATS_RESPONSE = _json_response(
     "UsageStats",
@@ -4014,7 +4078,11 @@ def build_app(
     per :data:`PUBLIC_RATE_WINDOW_S`, burst :data:`PUBLIC_RATE_BURST`;
     ``rate_limit`` of ``0`` disables it, and a lower ``rate_limit`` shrinks
     the burst to match), at most :data:`PUBLIC_CLIENT_CONCURRENCY` catalog
-    reads in flight per client, CC-BY license headers,
+    reads in flight per client. A valid ``Authorization: Bearer umbra_...``
+    key uses its own token bucket (600/min, burst 64) at that same
+    in-flight cap. Any other ``Authorization`` value stays on the per-IP
+    bucket. An unknown or revoked ``umbra_`` key is HTTP 401. CC-BY license
+    headers,
     and a refuse of ``live=True``. Secret env vars are checked in
     :func:`serve`, not here, so tests can build a public app on a machine
     that happens to have a model key.
@@ -4234,41 +4302,121 @@ def build_app(
         expose_headers=list(CORS_EXPOSE_HEADERS),
     )
 
+    api_key_store: ApiKeyStore | None = None
+    key_limiter: RateLimiter | None = None
+    signup_limiter: RateLimiter | None = None
+    if public:
+        try:
+            api_key_store = ApiKeyStore(keys_path_for(index_path))
+        except sqlite3.Error:
+            _log.warning("api key database is unreadable")
+        signup_limiter = RateLimiter(
+            SIGNUP_RATE_LIMIT,
+            window_s=SIGNUP_WINDOW_S,
+            burst=SIGNUP_BURST,
+        )
+    app.state.api_keys = api_key_store
     limiter = RateLimiter(rate_limit) if rate_limit else None
+    if public and limiter is not None:
+        key_limiter = RateLimiter(API_KEY_RATE_LIMIT, burst=API_KEY_BURST)
+
+    def _rate_limit_response(
+        active: RateLimiter, retry_after: int, scope_name: str
+    ) -> JSONResponse:
+        body = active.rejection(retry_after, scope=scope_name)
+        if scope_name == "IP":
+            body = {**body, "hint": f"{body['hint']} {_ANON_KEY_HINT}"}
+        return JSONResponse(
+            body,
+            status_code=429,
+            headers={
+                "Retry-After": str(retry_after),
+                "X-RateLimit-Limit": str(active.limit),
+                "X-RateLimit-Remaining": "0",
+                "X-Umbra-License": DATA_LICENSE,
+                "X-Umbra-Attribution": ATTRIBUTION,
+                "Link": f'<{LICENSE_URL}>; rel="license"',
+                **_cors_origin_headers(),
+            },
+        )
+
+    def _keys_unavailable() -> JSONResponse:
+        return JSONResponse(
+            {"error": "Unavailable", "message": "API keys are unavailable."},
+            status_code=503,
+            headers={
+                "Retry-After": str(DB_BUSY_RETRY_AFTER_S),
+                "X-Umbra-License": DATA_LICENSE,
+                "X-Umbra-Attribution": ATTRIBUTION,
+                "Link": f'<{LICENSE_URL}>; rel="license"',
+                **_cors_origin_headers(),
+            },
+        )
 
     class _GuardMiddleware(BaseHTTPMiddleware):
-        """CC-BY headers on every response; optional per-client request cap."""
+        """CC-BY headers on every response; optional per-client request cap.
+
+        On ``--public``, a valid ``Bearer umbra_...`` key uses
+        ``key_limiter``. An unknown or revoked ``umbra_`` key is 401.
+        Any other ``Authorization`` value stays on the per-IP bucket.
+        """
 
         async def dispatch(self, request: Request, call_next: Callable) -> Response:
             path = request.url.path
             remaining: int | None = None
+            active = limiter
+            scope_name = "IP" if public else "client"
+            identity = rate_limit_identity(request, public=public)
+            if public and request.method != "OPTIONS":
+                if api_key_store is None:
+                    if read_presented_token(request.headers)[0] != "absent":
+                        return _keys_unavailable()
+                else:
+                    auth = await asyncio.to_thread(api_key_store.authenticate, request.headers)
+                    if auth.key_id:
+                        request.scope["umbra.key_id"] = auth.key_id
+                    if auth.status == "ok" and auth.rate_identity:
+                        identity = auth.rate_identity
+                        scope_name = "key"
+                        if key_limiter is not None:
+                            active = key_limiter
+                    else:
+                        identity = rate_limit_identity(request, public=True)
+                    request.scope["umbra.rate_identity"] = identity
+                    if auth.status == "unavailable":
+                        return _keys_unavailable()
+                    if auth.status in {"invalid", "revoked"}:
+                        if limiter is not None and path not in RATE_LIMIT_EXEMPT_PATHS:
+                            allowed, _remaining, retry_after = limiter.hit(
+                                rate_limit_identity(request, public=True)
+                            )
+                            if not allowed:
+                                return _rate_limit_response(limiter, retry_after, "IP")
+                        return JSONResponse(
+                            unauthorized_body(auth.status),
+                            status_code=401,
+                            headers={
+                                "WWW-Authenticate": 'Bearer realm="umbra-py"',
+                                "X-Umbra-License": DATA_LICENSE,
+                                "X-Umbra-Attribution": ATTRIBUTION,
+                                "Link": f'<{LICENSE_URL}>; rel="license"',
+                                **_cors_origin_headers(),
+                            },
+                        )
             if (
-                limiter is not None
+                active is not None
                 and request.method != "OPTIONS"
                 and path not in RATE_LIMIT_EXEMPT_PATHS
             ):
-                allowed, remaining, retry_after = limiter.hit(
-                    rate_limit_identity(request, public=public)
-                )
+                allowed, remaining, retry_after = active.hit(identity)
                 if not allowed:
-                    return JSONResponse(
-                        limiter.rejection(retry_after, scope="IP" if public else "client"),
-                        status_code=429,
-                        headers={
-                            "Retry-After": str(retry_after),
-                            "X-RateLimit-Limit": str(limiter.limit),
-                            "X-RateLimit-Remaining": "0",
-                            "X-Umbra-License": DATA_LICENSE,
-                            "X-Umbra-Attribution": ATTRIBUTION,
-                            "Link": f'<{LICENSE_URL}>; rel="license"',
-                        },
-                    )
+                    return _rate_limit_response(active, retry_after, scope_name)
             response = await call_next(request)
             response.headers["X-Umbra-License"] = DATA_LICENSE
             response.headers["X-Umbra-Attribution"] = ATTRIBUTION
             response.headers["Link"] = f'<{LICENSE_URL}>; rel="license"'
-            if limiter is not None:
-                response.headers.setdefault("X-RateLimit-Limit", str(limiter.limit))
+            if active is not None:
+                response.headers.setdefault("X-RateLimit-Limit", str(active.limit))
                 if remaining is not None:
                     response.headers.setdefault("X-RateLimit-Remaining", str(remaining))
             return response
@@ -4301,7 +4449,11 @@ def build_app(
     # runs first) so the address is already the edge's client. Rejects count
     # against the same limiter.
     if public:
-        app.add_middleware(BodyLimitMiddleware, max_bytes=PUBLIC_MAX_BODY_BYTES, limiter=limiter)
+        app.add_middleware(
+            BodyLimitMiddleware,
+            max_bytes=PUBLIC_MAX_BODY_BYTES,
+            limiter=limiter,
+        )
         app.add_middleware(ClientIpMiddleware)
 
     # One abandoned probe used to leave its scan running, and the next probe
@@ -4342,7 +4494,10 @@ def build_app(
         return JSONResponse(
             exc.body,
             status_code=503,
-            headers={"Retry-After": str(DB_BUSY_RETRY_AFTER_S)},
+            headers={
+                "Retry-After": str(DB_BUSY_RETRY_AFTER_S),
+                **_cors_origin_headers(),
+            },
         )
 
     @app.exception_handler(_InFlightLimited)
@@ -4352,7 +4507,10 @@ def build_app(
         return JSONResponse(
             exc.body,
             status_code=429,
-            headers={"Retry-After": str(IN_FLIGHT_RETRY_AFTER_S)},
+            headers={
+                "Retry-After": str(IN_FLIGHT_RETRY_AFTER_S),
+                **_cors_origin_headers(),
+            },
         )
 
     _holders: dict[int, str] = {}
@@ -4370,10 +4528,16 @@ def build_app(
         client = _inflight_client.get() if client_gate is not None else None
         acquired_client = False
         if client_gate is not None and client:
+            keyed = client.startswith("key:")
             if not client_gate.acquire(client):
-                raise _InFlightLimited(
-                    in_flight_limited_body(reads_per_client, scope="IP", limiter=limiter)
+                limited = in_flight_limited_body(
+                    client_gate.limit,
+                    scope="key" if keyed else "IP",
+                    limiter=key_limiter if keyed else limiter,
                 )
+                if not keyed:
+                    limited = {**limited, "hint": f"{limited['hint']} {_ANON_KEY_HINT}"}
+                raise _InFlightLimited(limited)
             acquired_client = True
         try:
             _acquire_slot()
@@ -4721,6 +4885,112 @@ def build_app(
             """
             payload = await asyncio.to_thread(hosted_usage.public_payload)
             return JSONResponse(payload, headers={"Cache-Control": STATS_CACHE_CONTROL})
+
+    if signup_limiter is not None:
+        hosted_keys = api_key_store
+        hosted_signup = signup_limiter
+
+        def _signup_net(request: Request) -> str:
+            client = request.client
+            host = client.host if client is not None else None
+            return network_key(host)
+
+        def _signup_denied(retry_after: int) -> dict[str, str]:
+            unit = "request" if hosted_signup.limit == 1 else "requests"
+            rate = f"{hosted_signup.limit} {unit}/hour"
+            return {
+                "error": "RateLimited",
+                "message": (
+                    "Sign-up rate limit exceeded "
+                    f"(sustained {rate} per network, burst {hosted_signup.capacity})."
+                ),
+                "hint": (f"Honor Retry-After ({retry_after} seconds) before creating another key."),
+            }
+
+        def _signup_json(body: dict[str, str], status: int, **headers: str) -> JSONResponse:
+            return JSONResponse(
+                body,
+                status_code=status,
+                headers={**_cors_origin_headers(), **headers},
+            )
+
+        @app.post("/keys", tags=["Ops"], responses={201: _KEY_RESPONSE})
+        async def post_keys(request: Request) -> Response:
+            """Create an API key. Content-Type must be application/json. The secret is shown once.
+
+            Required field is ``email``. Optional: ``name``, ``organization``,
+            ``intended_use``. Anything else is ignored. A non-JSON body is
+            HTTP 415. At most three active keys per email, and 25 per network
+            (an IPv4 address, or an IPv6 /64). Accepted sign-up attempts are
+            rate-limited per that same network.
+            """
+            if hosted_keys is None:
+                return _signup_json(
+                    {"error": "Unavailable", "message": "API keys are unavailable."},
+                    503,
+                    **{"Retry-After": str(DB_BUSY_RETRY_AFTER_S)},
+                )
+            raw_type = request.headers.get("content-type", "")
+            media = raw_type.split(";", 1)[0].strip().lower()
+            if media != "application/json":
+                return _signup_json(
+                    {
+                        "error": "UnsupportedMediaType",
+                        "message": "Content-Type must be application/json.",
+                    },
+                    415,
+                )
+            body = await request.body()
+            if len(body) > SIGNUP_MAX_BODY_BYTES:
+                return _signup_json(
+                    {
+                        "error": "RequestEntityTooLarge",
+                        "message": f"Sign-up body exceeds {SIGNUP_MAX_BODY_BYTES} bytes.",
+                    },
+                    413,
+                )
+            try:
+                payload = json.loads(body) if body.strip() else {}
+            except json.JSONDecodeError:
+                return _signup_json(
+                    {"error": "InvalidRequest", "message": "Request body is not JSON."},
+                    400,
+                )
+            if not isinstance(payload, dict):
+                return _signup_json(
+                    {"error": "InvalidRequest", "message": "Sign-up body must be an object."},
+                    400,
+                )
+            try:
+                signup = signup_from_mapping(payload)
+            except SignupError as exc:
+                return _signup_json({"error": "InvalidRequest", "message": str(exc)}, 400)
+            net = _signup_net(request)
+            allowed, _remaining, retry_after = hosted_signup.hit(net)
+            if not allowed:
+                return _signup_json(
+                    _signup_denied(retry_after),
+                    429,
+                    **{
+                        "Retry-After": str(retry_after),
+                        "X-RateLimit-Limit": str(hosted_signup.limit),
+                        "X-RateLimit-Remaining": "0",
+                    },
+                )
+            try:
+                secret, record = hosted_keys.create(signup, signup_net=net)
+            except KeyCapError as exc:
+                return _signup_json({"error": "Conflict", "message": str(exc)}, 409)
+            except UmbraError:
+                return _signup_json(
+                    {"error": "Unavailable", "message": "API keys could not be saved."},
+                    503,
+                )
+            return JSONResponse(
+                issued_document(secret, record),
+                status_code=201,
+                headers={"Cache-Control": "no-store", **_cors_origin_headers()},
+            )
 
     def _unhealthy(exc: Exception) -> Any:
         doc = health_document(backend="index", ready=False, error=f"{type(exc).__name__}: {exc}")
@@ -6413,6 +6683,8 @@ def build_app(
         schemas.update(core_openapi_components())
         if usage is not None:
             schemas["UsageStats"] = _as_component("UsageStats", "usage-stats")
+        if signup_limiter is not None:
+            schemas["ApiKeyIssued"] = _as_component("ApiKeyIssued", "api-key-issued")
         if artifacts:
             schemas.update(openapi_components())
         return document

@@ -17,8 +17,23 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
   printed valid `assets.gec.href` values. Filename-style v1 keys, a missing
   `gec` asset, and an empty result still fail the check.
 - The docs home panel shows `counting_since` in Pacific time, so `2026-11-21T00:24:29Z` reads Nov 20, 2026 on the search total and the top-places heading.
+- An unknown or revoked `Bearer umbra_` key on the hosted API spends the anonymous per-IP limit before HTTP 401. A key database that cannot be read leaves anonymous traffic, `/healthz`, and `/livez` up; a keyed request and `POST /keys` return HTTP 503. `umbra keys revoke --created` reports an error when that timestamp matches more than one active key.
 
 ### Added
+- **Optional API keys on `umbra serve --public`.** `POST /keys` takes JSON
+  (email required; name, organization, and intended use optional) and
+  returns the secret once. `umbra keys request --email` does the same from
+  the CLI. The host stores a SHA-256 in `api-keys.db` beside the catalog
+  index. Send the key as `Authorization: Bearer umbra_...`. A valid key is
+  limited to 600 requests per minute with a burst of 64. In-flight stays at
+  8, the same as anonymous traffic (120 per minute, burst 16). Any other
+  `Authorization` value stays on that per-IP limit. An unknown or revoked
+  `umbra_` key is HTTP 401. An email may hold 3 active keys. A network (an
+  IPv4 address or an IPv6 `/64`) may hold 25. `umbra keys revoke` and
+  `export` manage keys on the host; `export` is CSV or JSON and does not
+  include the hash or the secret. Sign-up is limited per network. Email is
+  not verified. An anonymous HTTP 429 points at `POST /keys`. Set
+  `UMBRA_API_KEY` and the hosted smoke client sends it.
 - **`GET /stats` is a cached usage counter on `umbra serve --public`.**
   It counts the first page of a successful `GET`/`POST /search` (a later
   `token` or `offset` is the same search) and the MCP search tools

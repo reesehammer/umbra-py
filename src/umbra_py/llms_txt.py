@@ -227,7 +227,11 @@ def llms_txt() -> str:
         "the QGIS STAC plugin, `stac-browser`, leafmap and OpenAPI-driven agents "
         "already understand. `umbra serve --public` is the hosted community "
         "instance: STAC + MCP on one URL, on-demand artifacts off "
-        "(baked thumbnails on), rate-limited."
+        "(baked thumbnails on), rate-limited. Optional "
+        "`Authorization: Bearer umbra_...` keys from `POST /keys` raise that "
+        "limit. A request with no such key, including any other Authorization "
+        "value, stays on the per-IP limit. An unknown or revoked `umbra_` key "
+        "is HTTP 401."
     )
     lines.append("")
 
@@ -375,7 +379,12 @@ def llms_full_txt() -> str:
         "pagination), and `GET`/`POST /sites` to rank the most repeat-imaged sites "
         "(the discovery step before the analysis routes), with an OpenAPI doc at "
         "`/docs`. `umbra serve --public` hosts this next to MCP at `/mcp` "
-        "(on-demand artifacts off, baked thumbnails on, rate-limited, CC-BY headers)."
+        "(on-demand artifacts off, baked thumbnails on, rate-limited, CC-BY "
+        "headers). Optional `Authorization: Bearer umbra_...` keys from "
+        "`POST /keys` raise that limit. A request with no such key, including "
+        "any other Authorization value, stays on the per-IP limit. An unknown "
+        "or revoked `umbra_` key is HTTP 401. `umbra keys request --email` "
+        "asks the host for a key."
     )
     lines.append("")
 
