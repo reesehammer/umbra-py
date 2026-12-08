@@ -538,6 +538,7 @@ def test_keys_cli_lists_email_and_revokes(tmp_path, monkeypatch, capsys):
     help_request = runner.invoke(cli, ["keys", "request", "--help"])
     assert "--db" in help_revoke.output
     assert "--created" in help_revoke.output
+    assert "--key-id" in help_revoke.output
     assert "--base-url" not in help_request.output
     assert "--name" in help_request.output
     assert "--organization" in help_request.output
@@ -587,13 +588,19 @@ def test_keys_cli_lists_email_and_revokes(tmp_path, monkeypatch, capsys):
     assert exported.exit_code == 0, exported.output
     document = json.loads(exported.output)
     assert document[0]["email"] == "ada@example.com"
+    assert document[0]["key_id"] == earlier.key_id
+    assert document[1]["key_id"] == later.key_id
+    assert len(earlier.key_id) == 12
     assert "digest" not in document[0]
     assert "signup_net" not in document[0]
     assert secret not in exported.output
     assert "sha256" not in exported.output
     csv_out = runner.invoke(cli, ["keys", "export", "--format", "csv", "--db", str(index)])
     assert csv_out.exit_code == 0
-    assert "email,created_at,status" in csv_out.output
+    assert csv_out.output.splitlines()[0] == (
+        "email,key_id,created_at,status,name,organization,intended_use"
+    )
+    assert earlier.key_id in csv_out.output
     assert secret not in csv_out.output
     assert "203.0.113.1" not in csv_out.output
 
@@ -768,10 +775,139 @@ def test_revoke_created_refuses_two_keys_in_the_same_second(tmp_path):
     _first, earlier = store.create(signup, signup_net="203.0.113.1")
     _second, later = store.create(signup, signup_net="203.0.113.2")
     assert earlier.created_at == later.created_at
-    with pytest.raises(UmbraError, match="More than one"):
+    assert earlier.key_id != later.key_id
+    with pytest.raises(UmbraError, match="More than one") as excinfo:
         store.revoke("ada@example.com", created_at=earlier.created_at)
+    assert "--key-id" in (excinfo.value.hint or "")
+    assert earlier.key_id in (excinfo.value.hint or "")
+    assert later.key_id in (excinfo.value.hint or "")
     active = [row for row in store.list_public() if not row["revoked"]]
     assert len(active) == 2
+    revoked = store.revoke(key_id=earlier.key_id)
+    assert revoked[0].key_id == earlier.key_id
+    assert revoked[0].revoked is True
+    still = [row for row in store.list_public() if not row["revoked"]]
+    assert [row["key_id"] for row in still] == [later.key_id]
+    unknown_id = "0123456789ab"
+    assert unknown_id != later.key_id
+    with pytest.raises(UmbraError, match=unknown_id):
+        store.revoke(key_id=unknown_id)
+    assert [row["key_id"] for row in store.list_public() if not row["revoked"]] == [later.key_id]
+
+
+def test_keys_export_includes_key_id_and_revoke_splits_one_second(tmp_path):
+    """Two keys for one email in one second stay distinct in export and revoke."""
+    index = _index(tmp_path)
+    store = ApiKeyStore(keys_path_for(index), clock=lambda: 1_700_000_000.0)
+    signup = Signup("ada@example.com", "Ada", None, None)
+    secret_a, first = store.create(signup, signup_net="203.0.113.1")
+    secret_b, second = store.create(signup, signup_net="203.0.113.2")
+    assert first.created_at == second.created_at
+    assert first.key_id != second.key_id
+    unknown_id = "0123456789ab"
+    assert unknown_id not in {first.key_id, second.key_id}
+    runner = CliRunner()
+    exported = runner.invoke(cli, ["keys", "export", "--format", "json", "--db", str(index)])
+    assert exported.exit_code == 0, exported.output
+    rows = json.loads(exported.output)
+    assert [row["key_id"] for row in rows] == sorted([first.key_id, second.key_id])
+    assert all(row["status"] == "active" for row in rows)
+    assert "digest" not in rows[0]
+    assert secret_a not in exported.output
+    assert secret_b not in exported.output
+    csv_out = runner.invoke(cli, ["keys", "export", "--format", "csv", "--db", str(index)])
+    assert csv_out.exit_code == 0, csv_out.output
+    assert csv_out.output.splitlines()[0].split(",")[1] == "key_id"
+    assert first.key_id in csv_out.output
+    assert second.key_id in csv_out.output
+    assert secret_a not in csv_out.output
+    ambiguous = runner.invoke(
+        cli,
+        [
+            "keys",
+            "revoke",
+            "ada@example.com",
+            "--created",
+            first.created_at,
+            "--db",
+            str(index),
+        ],
+    )
+    assert ambiguous.exit_code != 0
+    assert "More than one" in ambiguous.output
+    assert store.authenticate({"authorization": f"Bearer {secret_b}"}).status == "ok"
+    revoked = runner.invoke(cli, ["keys", "revoke", "--key-id", first.key_id, "--db", str(index)])
+    assert revoked.exit_code == 0, revoked.output
+    assert first.key_id in revoked.output
+    assert secret_a not in revoked.output
+    assert "sha256" not in revoked.output
+    again = json.loads(
+        runner.invoke(cli, ["keys", "export", "--format", "json", "--db", str(index)]).output
+    )
+    by_id = {row["key_id"]: row["status"] for row in again}
+    assert by_id[first.key_id] == "revoked"
+    assert by_id[second.key_id] == "active"
+    assert store.authenticate({"authorization": f"Bearer {secret_b}"}).status == "ok"
+    assert store.authenticate({"authorization": f"Bearer {secret_a}"}).status == "revoked"
+    unknown = runner.invoke(cli, ["keys", "revoke", "--key-id", unknown_id, "--db", str(index)])
+    assert unknown.exit_code != 0
+    assert unknown_id in unknown.output
+    assert "No active key" in unknown.output
+    malformed = runner.invoke(
+        cli, ["keys", "revoke", "--key-id", "not-a-key-id", "--db", str(index)]
+    )
+    assert malformed.exit_code != 0
+    assert "12 hex digits" in malformed.output
+    assert store.authenticate({"authorization": f"Bearer {secret_b}"}).status == "ok"
+    missing = runner.invoke(cli, ["keys", "revoke", "--db", str(index)])
+    assert missing.exit_code != 0
+    assert "--key-id" in missing.output
+    other = runner.invoke(
+        cli,
+        ["keys", "revoke", "ada@example.com", "--key-id", second.key_id, "--db", str(index)],
+    )
+    assert other.exit_code == 0, other.output
+    assert store.authenticate({"authorization": f"Bearer {secret_b}"}).status == "revoked"
+
+
+def test_revoke_by_key_id_leaves_every_other_key_active(tmp_path):
+    """A key id revokes one row. A shared prefix, or a selector that does not match, does not."""
+    path = tmp_path / "api-keys.db"
+    store = ApiKeyStore(path, clock=lambda: 1_700_000_000.0)
+    _secret, record = store.create(
+        Signup("ada@example.com", None, None, None), signup_net="203.0.113.1"
+    )
+    with pytest.raises(UmbraError, match="valid address"):
+        store.revoke("not-an-email")
+    with pytest.raises(UmbraError, match="nobody@example.com"):
+        store.revoke("nobody@example.com")
+    with pytest.raises(UmbraError, match=record.key_id):
+        store.revoke("bea@example.com", key_id=record.key_id)
+    with pytest.raises(UmbraError, match="1999-01-01T00:00:00Z"):
+        store.revoke(key_id=record.key_id, created_at="1999-01-01T00:00:00Z")
+    assert [row for row in store.list_public() if row["revoked"]] == []
+    prefix = "abcdefabcdef"
+    assert prefix != record.key_id
+    conn = sqlite3.connect(path)
+    try:
+        for index, email in enumerate(("bea@example.com", "cy@example.com")):
+            conn.execute(
+                "INSERT INTO keys (digest, email, name, organization, intended_use, "
+                "created_at, revoked, signup_net) VALUES (?, ?, NULL, NULL, NULL, ?, 0, ?)",
+                (
+                    f"sha256:{prefix}{index}{'0' * 51}",
+                    email,
+                    "2020-01-01T00:00:00Z",
+                    "198.51.100.9",
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(UmbraError, match="More than one"):
+        store.revoke(key_id=prefix)
+    active = {row["email"] for row in store.list_public() if not row["revoked"]}
+    assert active == {"ada@example.com", "bea@example.com", "cy@example.com"}
 
 
 def test_hosted_limits_documents_the_key_and_the_cli():
@@ -785,6 +921,8 @@ def test_hosted_limits_documents_the_key_and_the_cli():
     assert "umbra keys request --email" in page
     assert "umbra keys export" in page
     assert "--created" in page
+    assert "umbra keys revoke --key-id" in page
+    assert "`key_id`" in page
     assert "api-keys.db" in page
     assert "accepted sign-up attempts" in page
     assert "successful creates" not in page

@@ -77,9 +77,9 @@ The CLI subcommands map 1:1 to library functions. Run any command with `--help` 
 - `umbra index validate` — Re-check an index (and optional parquet) against the publish rules.
 - `umbra info` — Show a summary of a STAC item, a GEC/SICD filename, or an acquisition stem.
 - `umbra keys` — Request a hosted API key, or revoke and export keys on the host.
-- `umbra keys export` — Write keys as CSV or JSON.
+- `umbra keys export` — Write keys as CSV or JSON, including key_id.
 - `umbra keys request` — Request a key from the hosted API.
-- `umbra keys revoke` — Revoke an active key by email.
+- `umbra keys revoke` — Revoke one active key by email or by key id.
 - `umbra llms-txt` — Print the project's llms.txt context bundle to stdout.
 - `umbra load` — Load a clipped/decimated SAR scene from a STAC item URL to a GeoTIFF.
 - `umbra map` — Render search results as an interactive map or GeoJSON file.

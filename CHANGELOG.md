@@ -20,6 +20,7 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
 - An unknown or revoked `Bearer umbra_` key on the hosted API spends the anonymous per-IP limit before HTTP 401. A key database that cannot be read leaves anonymous traffic, `/healthz`, and `/livez` up; a keyed request and `POST /keys` return HTTP 503. `umbra keys revoke --created` reports an error when that timestamp matches more than one active key.
 
 ### Added
+- `umbra keys export` includes `key_id` (the first 12 hex digits of the key hash) in CSV and JSON. `umbra keys revoke --key-id` revokes that one key, so two keys created for the same email in the same second can be revoked separately. An unknown id exits with an error.
 - **Optional API keys on `umbra serve --public`.** `POST /keys` takes JSON
   (email required; name, organization, and intended use optional) and
   returns the secret once. `umbra keys request --email` does the same from

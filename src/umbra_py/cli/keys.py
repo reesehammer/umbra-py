@@ -102,13 +102,23 @@ def keys_request(
 
 
 @keys.command("revoke")
-@click.argument("email")
+@click.argument("email", required=False)
+@click.option(
+    "--key-id",
+    "key_id",
+    default=None,
+    help=(
+        "key_id from `umbra keys export` (12 hex digits). Revokes that key. "
+        "Two keys created in the same second have different ids."
+    ),
+)
 @click.option(
     "--created",
     "created_at",
     default=None,
     help=(
-        "created_at from `umbra keys export`. Required when the email has more than one active key."
+        "created_at from `umbra keys export`. Selects one key when an email has "
+        "more than one active key and the timestamps differ."
     ),
 )
 @click.option(
@@ -118,17 +128,29 @@ def keys_request(
     help="Catalog index the key database sits beside (default: $UMBRA_INDEX_DB or "
     "the shared index path). The file is api-keys.db in that directory.",
 )
-def keys_revoke(email: str, created_at: str | None, db_path: str | None) -> None:
-    """Revoke an active key by email. Does not print the hash."""
+def keys_revoke(
+    email: str | None,
+    key_id: str | None,
+    created_at: str | None,
+    db_path: str | None,
+) -> None:
+    """Revoke one active key by email or by key id. Does not print the hash.
+
+    Pass an email, or --key-id. --created selects among an email's keys when
+    their timestamps differ. --key-id selects one key when they do not. An
+    unknown id is an error.
+    """
+    if email is None and key_id is None:
+        raise click.ClickException("Pass an email or --key-id.")
     path, store = _open_store(db_path)
     if store is None:
         raise click.ClickException(f"No API key database at {path}.")
     try:
-        revoked = store.revoke(email, created_at=created_at)
+        revoked = store.revoke(email, created_at=created_at, key_id=key_id)
     except UmbraError as exc:
         raise click.ClickException(str(exc)) from exc
     for record in revoked:
-        click.echo(f"revoked {record.email} created {record.created_at}")
+        click.echo(f"revoked {record.email} key_id {record.key_id} created {record.created_at}")
 
 
 @keys.command("export")
@@ -138,7 +160,7 @@ def keys_revoke(email: str, created_at: str | None, db_path: str | None) -> None
     type=click.Choice(["csv", "json"]),
     default="csv",
     show_default=True,
-    help="csv or json. Neither includes the hash or the secret.",
+    help="csv or json. Includes key_id. Neither includes the hash or the secret.",
 )
 @click.option(
     "--db",
@@ -148,11 +170,11 @@ def keys_revoke(email: str, created_at: str | None, db_path: str | None) -> None
     "the shared index path). The file is api-keys.db in that directory.",
 )
 def keys_export(fmt: str, db_path: str | None) -> None:
-    """Write keys as CSV or JSON. No hash or secret.
+    """Write keys as CSV or JSON, including key_id. No hash or secret.
 
-    Host only. The file has the email, the created date, status, and the
-    optional name, organization, and intended use. It does not have the
-    hash, the secret, or the sign-up network.
+    Host only. The file has the email, the key id, the created date, status,
+    and the optional name, organization, and intended use. It does not have
+    the hash, the secret, or the sign-up network.
     """
     _path, store = _open_store(db_path)
     rows = [] if store is None else [_export_row(row) for row in store.list_public()]
@@ -162,7 +184,15 @@ def keys_export(fmt: str, db_path: str | None) -> None:
     buffer = io.StringIO()
     writer = csv.DictWriter(
         buffer,
-        fieldnames=["email", "created_at", "status", "name", "organization", "intended_use"],
+        fieldnames=[
+            "email",
+            "key_id",
+            "created_at",
+            "status",
+            "name",
+            "organization",
+            "intended_use",
+        ],
         lineterminator="\n",
     )
     writer.writeheader()
@@ -173,6 +203,7 @@ def keys_export(fmt: str, db_path: str | None) -> None:
 def _export_row(row: dict) -> dict[str, str]:
     return {
         "email": row["email"],
+        "key_id": row["key_id"],
         "created_at": row["created_at"],
         "status": "revoked" if row["revoked"] else "active",
         "name": row["name"] or "",

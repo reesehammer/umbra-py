@@ -434,8 +434,9 @@ put `VOLUME ["/data"]` in the Dockerfile — Railway's Metal builder rejects it
 even when a Railway Volume is attached. The volume itself is root-owned; the
 entrypoint `chown`s it and drops to `umbra` so `catalog.db` can be written.
 The same directory holds `api-keys.db` when someone requests a key.
-`umbra keys export` writes CSV or JSON of the email, the created date, and
-the status. It does not write the hash, the secret, or the sign-up network.
+`umbra keys export` writes CSV or JSON of the email, `key_id`, the created
+date, and the status. It does not write the hash, the secret, or the sign-up
+network.
 That file is a list of email addresses. Leave it on the volume.
 
 `*.railway.internal` is Railway's **private** mesh DNS — only other services in
