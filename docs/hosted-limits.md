@@ -191,15 +191,20 @@ Operators revoke and export keys on the host, not over HTTP:
 ```text
 umbra keys revoke you@example.com --db /data/umbra-py/catalog.db
 umbra keys revoke you@example.com --created 2026-11-25T16:43:00Z --db /data/umbra-py/catalog.db
+umbra keys revoke --key-id 0123456789ab --db /data/umbra-py/catalog.db
 umbra keys export --format csv --db /data/umbra-py/catalog.db
 umbra keys export --format json --db /data/umbra-py/catalog.db
 ```
 
-`export` writes the email, the created date, `active` or `revoked`, and the
-optional name, organization, and intended use, as CSV or JSON. It does not
-print the secret, the hash, or the sign-up network. The export is a list of
-email addresses. Keep it on the host.
-`revoke` needs `--created` when that email has more than one active key.
+`export` writes the email, `key_id` (the first 12 hex digits of the key
+hash), the created date, `active` or `revoked`, and the optional name,
+organization, and intended use, as CSV or JSON. It does not print the
+secret, the hash, or the sign-up network. The export is a list of email
+addresses. Keep it on the host.
+`revoke` takes an email. It needs `--created` when that email has more than
+one active key and the timestamps differ. `--key-id` revokes the one key
+from the export, including when two keys for that email were created in the
+same second and share a `created_at`. An unknown id is an error.
 `--db` is the catalog index; the key database is `api-keys.db` in the same
 directory. Omit `--db` to use `UMBRA_INDEX_DB` or the shared index path.
 

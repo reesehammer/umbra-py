@@ -60,9 +60,6 @@ ACTIVE_KEYS_PER_NET = 25
 #: A sign-up body larger than this is refused before it is parsed.
 SIGNUP_MAX_BODY_BYTES = 8192
 
-#: Env var a hosted client may set. Not required, and not a pepper.
-API_KEY_CLIENT_ENV = "UMBRA_API_KEY"
-
 #: Shown once, in the create response. Not recoverable later.
 ISSUED_MESSAGE = "Copy this key now. It is shown only once and cannot be recovered."
 
@@ -126,22 +123,17 @@ def key_id_for(digest: str) -> str:
     return hexpart[:_KEY_ID_HEX]
 
 
+def _normalize_key_id(value: str) -> str:
+    """The 12 hex digits ``umbra keys export`` prints. Raises when it is not that."""
+    text = value.strip().lower()
+    if len(text) != _KEY_ID_HEX or any(ch not in "0123456789abcdef" for ch in text):
+        raise UmbraError("key_id must be 12 hex digits.")
+    return text
+
+
 def mint_secret() -> str:
     """A new key. The ``umbra_`` prefix marks it as one of ours; it is not a password."""
     return _KEY_PREFIX + secrets.token_urlsafe(32)
-
-
-def hosted_auth_headers() -> dict[str, str]:
-    """``Authorization`` for a hosted client when ``UMBRA_API_KEY`` is a key.
-
-    Empty when the variable is unset or is not an ``umbra_`` token. Callers
-    that talk to the hosted API merge this in. It is not added to the shared
-    session, which also fetches the public S3 archive.
-    """
-    raw = os.environ.get(API_KEY_CLIENT_ENV, "").strip()
-    if not raw.startswith(_KEY_PREFIX) or len(raw) > _TOKEN_MAX or any(ch.isspace() for ch in raw):
-        return {}
-    return {"Authorization": f"Bearer {raw}"}
 
 
 def network_key(value: str | None) -> str:
@@ -462,18 +454,22 @@ class ApiKeyStore:
         return secret, record
 
     def list_public(self) -> list[dict[str, Any]]:
-        """Operator rows. Sorted by created date. No hash and no network."""
+        """Operator rows, oldest first.
+
+        ``key_id`` is included. The hash and the network are not.
+        """
         conn = self._connect()
         try:
             rows = conn.execute(
-                "SELECT email, created_at, revoked, name, organization, intended_use "
-                "FROM keys ORDER BY created_at, email"
+                "SELECT digest, email, created_at, revoked, name, organization, intended_use "
+                "FROM keys ORDER BY created_at, email, digest"
             ).fetchall()
         finally:
             conn.close()
         return [
             {
                 "email": row["email"],
+                "key_id": key_id_for(row["digest"]),
                 "created_at": row["created_at"],
                 "revoked": bool(row["revoked"]),
                 "name": row["name"],
@@ -483,42 +479,84 @@ class ApiKeyStore:
             for row in rows
         ]
 
-    def revoke(self, email: str, *, created_at: str | None = None) -> list[ApiKeyRecord]:
-        """Revoke one active key, or the only active key for ``email``.
+    def revoke(
+        self,
+        email: str | None = None,
+        *,
+        created_at: str | None = None,
+        key_id: str | None = None,
+    ) -> list[ApiKeyRecord]:
+        """Revoke one active key by email, or by ``key_id``.
 
         The row is read and updated in the database. Several active keys
-        and no ``created_at`` raises :class:`~umbra_py.exceptions.UmbraError`
-        and changes nothing. The message names the email and the created
-        dates, not the hashes.
+        for an email and no ``created_at`` raises
+        :class:`~umbra_py.exceptions.UmbraError` and changes nothing. Two
+        keys that share a ``created_at`` still match, and that raises too:
+        pass ``key_id`` (the 12 hex digits from :meth:`list_public`) to
+        revoke one of them. An unknown ``key_id`` raises and changes nothing.
+        The message names the email, the id, or the created date, not the hash.
         """
-        try:
-            normalized = normalize_email(email)
-        except SignupError as exc:
-            raise UmbraError(str(exc)) from exc
+        normalized: str | None = None
+        if email is not None:
+            try:
+                normalized = normalize_email(email)
+            except SignupError as exc:
+                raise UmbraError(str(exc)) from exc
+        prefix = _normalize_key_id(key_id) if key_id is not None else None
+        if prefix is None and normalized is None:
+            raise UmbraError("Pass an email or a key id.")
         conn = self._connect()
         try:
             try:
                 conn.execute("BEGIN IMMEDIATE")
-                found = conn.execute(
-                    "SELECT * FROM keys WHERE email = ? AND revoked = 0 ORDER BY created_at",
-                    (normalized,),
-                ).fetchall()
-                if created_at is not None:
-                    found = [row for row in found if row["created_at"] == created_at]
+                if prefix is not None:
+                    clauses = ["revoked = 0", "digest LIKE ?"]
+                    params: list[Any] = [f"sha256:{prefix}%"]
+                    if normalized is not None:
+                        clauses.append("email = ?")
+                        params.append(normalized)
+                    if created_at is not None:
+                        clauses.append("created_at = ?")
+                        params.append(created_at)
+                    found = conn.execute(
+                        "SELECT * FROM keys WHERE "
+                        + " AND ".join(clauses)
+                        + " ORDER BY created_at, email",
+                        params,
+                    ).fetchall()
+                else:
+                    assert normalized is not None
+                    found = conn.execute(
+                        "SELECT * FROM keys WHERE email = ? AND revoked = 0 ORDER BY created_at",
+                        (normalized,),
+                    ).fetchall()
+                    if created_at is not None:
+                        found = [row for row in found if row["created_at"] == created_at]
                 if not found:
                     conn.execute("ROLLBACK")
+                    if prefix is not None:
+                        who = f" for {normalized}" if normalized is not None else ""
+                        when = f" created {created_at}" if created_at is not None else ""
+                        raise UmbraError(f"No active key with id {prefix}{who}{when}.")
                     raise UmbraError(f"No active key for {normalized}.")
                 if len(found) > 1:
                     conn.execute("ROLLBACK")
-                    if created_at is None:
-                        dates = ", ".join(row["created_at"] for row in found)
+                    if prefix is not None:
+                        raise UmbraError(f"More than one active key matches id {prefix}.")
+                    assert normalized is not None
+                    ids = ", ".join(key_id_for(row["digest"]) for row in found)
+                    dates = [row["created_at"] for row in found]
+                    if created_at is None and len(set(dates)) == len(dates):
                         raise UmbraError(
                             f"More than one active key for {normalized}.",
-                            hint=f"Pass --created with one of: {dates}",
+                            hint="Pass --created with one of: " + ", ".join(dates),
                         )
-                    raise UmbraError(
-                        f"More than one active key for {normalized} matches {created_at}."
+                    message = (
+                        f"More than one active key for {normalized}."
+                        if created_at is None
+                        else f"More than one active key for {normalized} matches {created_at}."
                     )
+                    raise UmbraError(message, hint=f"Pass --key-id with one of: {ids}")
                 target = found[0]["digest"]
                 updated = conn.execute(
                     "UPDATE keys SET revoked = 1 WHERE digest = ? AND revoked = 0",
@@ -526,6 +564,8 @@ class ApiKeyStore:
                 ).rowcount
                 if updated != 1:
                     conn.execute("ROLLBACK")
+                    if prefix is not None:
+                        raise UmbraError(f"No active key with id {prefix}.")
                     raise UmbraError(f"No active key for {normalized}.")
                 conn.execute("COMMIT")
             except UmbraError:
