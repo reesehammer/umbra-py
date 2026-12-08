@@ -97,8 +97,8 @@ def list_tool_names(
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).encode()
     headers = dict(_HEADERS)
     # healthz.yml runs this file as a script, so it cannot import the package.
-    # Same rule as hosted_auth_headers: umbra_ prefix, at most 200 characters,
-    # no whitespace. Anything else sends no Authorization header.
+    # Send UMBRA_API_KEY only when it is an umbra_ token of at most 200
+    # characters with no whitespace. Anything else sends no Authorization header.
     token = os.environ.get("UMBRA_API_KEY", "").strip()
     if token.startswith("umbra_") and len(token) <= 200 and not any(ch.isspace() for ch in token):
         headers["Authorization"] = f"Bearer {token}"

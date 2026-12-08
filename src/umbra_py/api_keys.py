@@ -60,9 +60,6 @@ ACTIVE_KEYS_PER_NET = 25
 #: A sign-up body larger than this is refused before it is parsed.
 SIGNUP_MAX_BODY_BYTES = 8192
 
-#: Env var a hosted client may set. Not required, and not a pepper.
-API_KEY_CLIENT_ENV = "UMBRA_API_KEY"
-
 #: Shown once, in the create response. Not recoverable later.
 ISSUED_MESSAGE = "Copy this key now. It is shown only once and cannot be recovered."
 
@@ -137,19 +134,6 @@ def _normalize_key_id(value: str) -> str:
 def mint_secret() -> str:
     """A new key. The ``umbra_`` prefix marks it as one of ours; it is not a password."""
     return _KEY_PREFIX + secrets.token_urlsafe(32)
-
-
-def hosted_auth_headers() -> dict[str, str]:
-    """``Authorization`` for a hosted client when ``UMBRA_API_KEY`` is a key.
-
-    Empty when the variable is unset or is not an ``umbra_`` token. Callers
-    that talk to the hosted API merge this in. It is not added to the shared
-    session, which also fetches the public S3 archive.
-    """
-    raw = os.environ.get(API_KEY_CLIENT_ENV, "").strip()
-    if not raw.startswith(_KEY_PREFIX) or len(raw) > _TOKEN_MAX or any(ch.isspace() for ch in raw):
-        return {}
-    return {"Authorization": f"Bearer {raw}"}
 
 
 def network_key(value: str | None) -> str:
