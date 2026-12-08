@@ -260,6 +260,15 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
   walk does not take a permit a geocode or a single item read needs.
 
 ### Docs
+- **Optional hosted API keys are documented for callers.** The
+  [quickstart](docs/quickstart.md#get-an-api-key-optional) shows `POST /keys`
+  and `umbra keys request --email` (the secret is shown once). The
+  [MCP page](docs/mcp.md) shows `Authorization: Bearer umbra_...` on a
+  Streamable HTTP `url` and `headers` entry, which raises the limit from
+  120 to 600 requests per minute (burst 64).
+  [Hosted limits](docs/hosted-limits.md#api-keys) says a lost secret cannot
+  be recovered (at most 3 active keys per email) and that only the hosted
+  smoke script reads `UMBRA_API_KEY`.
 - **Open SICDs usually do carry a `Radiometric` block.** The docs and
   docstrings said open SICDs generally ship without one, so calibration and
   `--noise-model measured` would usually refuse. In a random sample of 240

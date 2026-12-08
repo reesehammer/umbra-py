@@ -126,10 +126,9 @@ reads wait or receive HTTP 503 the same way an anonymous caller does once
 the process is full.
 
 `POST /keys` accepts JSON only. The secret is shown once. A client can also
-run `umbra keys request --email you@example.com`. Set `UMBRA_API_KEY` to
-that secret and the hosted smoke client sends it as `Authorization: Bearer`.
-The shared download session does not, because that session also fetches the
-public archive.
+run `umbra keys request --email you@example.com`. Only the hosted smoke
+script (`src/umbra_py/mcp_smoke.py`) reads `UMBRA_API_KEY`. The umbra-py
+library and the CLI do not send it.
 
 ```python
 import requests
@@ -163,7 +162,9 @@ non-JSON `Content-Type` is HTTP 415. Nothing else is stored. There is no
 mail provider on this host, so the address is not verified. The create
 response sends `Cache-Control: no-store`.
 
-The secret is in that create response and then nowhere else. `api-keys.db`
+The secret is in that create response and then nowhere else. A lost key
+cannot be recovered, so request a new one (at most 3 active keys per email)
+or ask the operator to revoke the old one. `api-keys.db`
 sits beside `usage-stats.json` and `catalog.db` on the `/data` volume, so a
 redeploy keeps it. The database holds a SHA-256 of the secret, the email,
 the optional fields, `created_at`, whether the key is revoked, and the

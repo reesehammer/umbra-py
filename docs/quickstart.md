@@ -213,3 +213,33 @@ umbra download 2025-05-17-17-43-46_UMBRA-08 --asset GEC --dest ./downloads
 See the [CLI reference](cli.md) for every command and flag, the
 [example notebooks](guides/notebooks.md) for end-to-end walkthroughs, and
 [limitations](guides/limitations.md) for what this library does not do.
+
+## Get an API key (optional)
+
+Anonymous calls to the hosted API (`https://api.umbra-py.space`) are limited
+to 120 requests per minute (burst 16). A key is optional. `POST /keys`
+returns the secret once:
+
+```bash
+curl -sS -X POST https://api.umbra-py.space/keys \
+  -H 'content-type: application/json' \
+  -d '{"email":"you@example.com"}'
+```
+
+The same request from the CLI:
+
+```bash
+umbra keys request --email you@example.com
+```
+
+The secret is shown only once and cannot be recovered. Send it on later
+calls as `Authorization: Bearer umbra_...`:
+
+```bash
+curl -sG https://api.umbra-py.space/search \
+  -H 'Authorization: Bearer umbra_...' \
+  --data-urlencode 'limit=1'
+```
+
+That header raises the limit to 600 requests per minute (burst 64). See
+[API keys](hosted-limits.md#api-keys).
