@@ -14,8 +14,27 @@ Do not point a STAC client at `/mcp`, and do not point Claude at the STAC
 root. Same host, different paths.
 
 This is an unofficial community host of Umbra's *open* data (CC BY 4.0), not
-an Umbra product. No account. 120 requests/minute sustained, short burst
-(`429` + `Retry-After`).
+an Umbra product. No account is needed. Anonymous calls are limited to 120
+requests per minute sustained, with a short burst (`429` + `Retry-After`).
+An optional key raises that limit to 600 requests per minute (burst 64).
+Send it as `Authorization: Bearer umbra_...`. A Streamable HTTP client that
+supports custom headers takes the endpoint and that header:
+
+```json
+{
+  "url": "https://api.umbra-py.space/mcp",
+  "headers": {
+    "Authorization": "Bearer umbra_..."
+  }
+}
+```
+
+Claude Code's documented form is
+`claude mcp add --transport http umbra https://api.umbra-py.space/mcp --header "Authorization: Bearer umbra_..."`,
+or a `headers` object on an entry that already has `"type": "http"`
+([Claude Code MCP docs](https://code.claude.com/docs/en/mcp)).
+Request a key with `POST /keys`; the secret is shown only once
+([API keys](hosted-limits.md#api-keys)).
 Limits, uptime, CORS, and the release fallback: [Hosted API limits](hosted-limits.md).
 Do not send `UMBRA_CANOPY_TOKEN` or model API keys at this URL.
 
@@ -157,6 +176,11 @@ the server never connects
 claude mcp add-json umbra '{"type":"http","url":"https://api.umbra-py.space/mcp"}' --scope user
 ```
 
+To send the optional key, add a `headers` object on that same entry
+(`"Authorization": "Bearer umbra_..."`), or pass
+`--header "Authorization: Bearer umbra_..."` to `claude mcp add`. Both are
+the forms in the [Claude Code MCP docs](https://code.claude.com/docs/en/mcp).
+
 An optional plugin packages this same host, limited to the core tools, with
 a short skill: `integrations/agent-plugin/umbra-sar/`. In Claude Code,
 `/plugin marketplace add reesehammer/umbra-py`.
@@ -200,8 +224,9 @@ claude mcp add-from-claude-desktop
 
 ## Other MCP clients (desktop GIS agents)
 
-Any Streamable HTTP client uses `https://api.umbra-py.space/mcp`. No auth
-and no session id.
+Any Streamable HTTP client uses `https://api.umbra-py.space/mcp`. No account
+is required, and there is no session id. A client that can set custom headers
+can send the optional `Authorization: Bearer umbra_...` key shown above.
 
 A usual flow is `search_catalog`, then the `bbox` on each card as a
 footprint, then `quicklook`, then `get_item`, then the GEC product `url`.
