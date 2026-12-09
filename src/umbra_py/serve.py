@@ -4373,7 +4373,9 @@ def build_app(
                         return _keys_unavailable()
                 else:
                     auth = await asyncio.to_thread(api_key_store.authenticate, request.headers)
-                    if auth.key_id:
+                    # Name the key on the request log only after it checks out.
+                    # An unknown, revoked, or malformed token must not leave an id.
+                    if auth.status == "ok" and auth.key_id:
                         request.scope["umbra.key_id"] = auth.key_id
                     if auth.status == "ok" and auth.rate_identity:
                         identity = auth.rate_identity
@@ -4433,7 +4435,7 @@ def build_app(
     # ASGI, same peek-and-replay cap as POST /mcp: a logging failure must not
     # fail the search. Installed for every server — plain STAC, --mcp, and
     # --public — because /search exists on all three.
-    from ._mcp_log import StacSearchLog
+    from ._mcp_log import HttpAccessLog, StacSearchLog
 
     # Just inside the search log, and outside the rate-limit guard, so a 429
     # is visible and is not counted. The log is added next and stays outside
@@ -4454,6 +4456,10 @@ def build_app(
             max_bytes=PUBLIC_MAX_BODY_BYTES,
             limiter=limiter,
         )
+        # One line per request, outside the guard, so /search, /mcp,
+        # /artifacts, /keys, collections, and items share a key_id field.
+        # Inside the client-IP rewrite, which is added next and runs first.
+        app.add_middleware(HttpAccessLog)
         app.add_middleware(ClientIpMiddleware)
 
     # One abandoned probe used to leave its scan running, and the next probe

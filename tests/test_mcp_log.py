@@ -1,7 +1,7 @@
 """Tests for the per-request JSON log lines (``umbra_py._mcp_log``).
 
-``POST /mcp`` (``msg`` ``mcp_request``) and STAC ``GET``/``POST /search``
-(``msg`` ``stac_search``) share one logger.
+``POST /mcp`` (``msg`` ``mcp_request``), STAC ``GET``/``POST /search``
+(``msg`` ``stac_search``), and the public ``http_request`` line share one logger.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from umbra_py._mcp_log import (
     _STREAMABLE_HTTP_LOGGER,
     MCP_LOG_BODY_LIMIT,
     MCP_REQUEST_LOGGER,
+    HttpAccessLog,
     McpRequestLog,
     StacSearchLog,
     _StatelessSessionFilter,
@@ -391,6 +392,51 @@ def test_get_search_logs_allowlisted_query_params_only(caplog):
     assert "token" not in record
 
 
+def test_http_access_log_names_a_key_the_inner_app_accepted(caplog):
+    scope = _scope(method="GET", path="/collections/umbra-open-data/items")
+
+    class _Accept:
+        async def __call__(self, scope, receive, send):
+            scope["umbra.key_id"] = "0123456789ab"
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+    with caplog.at_level(logging.INFO, logger=MCP_REQUEST_LOGGER):
+        _run(HttpAccessLog(_Accept()), scope, [])
+    (record,) = _records(caplog)
+    assert record["msg"] == "http_request"
+    assert record["method"] == "GET"
+    assert record["path"] == "/collections/umbra-open-data/items"
+    assert record["key_id"] == "0123456789ab"
+    assert record["status"] == 200
+    assert isinstance(record["duration_ms"], float)
+
+
+def test_http_access_log_omits_key_id_for_anonymous_and_rejected(caplog):
+    """No scope id means no field. A header token is not copied onto the line."""
+    anonymous = _scope(method="GET", path="/search")
+    rejected = _scope(
+        method="GET",
+        path="/mcp",
+        headers={"authorization": "Bearer umbra_do-not-log-this-token"},
+        query=b"token=also-secret",
+    )
+    rejected["umbra.key_id"] = "umbra_do-not-log-this-token"
+    with caplog.at_level(logging.INFO, logger=MCP_REQUEST_LOGGER):
+        _run(HttpAccessLog(_EchoApp()), anonymous, [])
+        _run(HttpAccessLog(_EchoApp(401)), rejected, [])
+    anon, denied = _records(caplog)
+    assert anon["msg"] == "http_request"
+    assert anon["path"] == "/search"
+    assert "key_id" not in anon
+    assert denied["status"] == 401
+    assert denied["path"] == "/mcp"
+    assert "key_id" not in denied
+    blob = "\n".join(record.getMessage() for record in caplog.records)
+    assert "umbra_do-not-log-this-token" not in blob
+    assert "also-secret" not in blob
+
+
 def test_get_search_does_not_read_the_body(caplog):
     seen: dict = {}
 
@@ -652,7 +698,8 @@ def test_public_app_installs_search_logging_too(tmp_path):
     # Outermost first. The client address is rewritten before the search log
     # reads it, and a huge body is refused before that log peeks it.
     assert classes[0] is serve.ClientIpMiddleware
-    assert classes.index(serve.ClientIpMiddleware) < classes.index(serve.BodyLimitMiddleware)
+    assert classes.index(serve.ClientIpMiddleware) < classes.index(HttpAccessLog)
+    assert classes.index(HttpAccessLog) < classes.index(serve.BodyLimitMiddleware)
     assert classes.index(serve.BodyLimitMiddleware) < classes.index(StacSearchLog)
     target = logging.getLogger(_STREAMABLE_HTTP_LOGGER)
     assert any(isinstance(item, _StatelessSessionFilter) for item in target.filters)

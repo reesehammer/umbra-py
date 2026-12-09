@@ -1,11 +1,13 @@
 """Structured one-line logs for MCP and for ``umbra serve``.
 
-Three lines share one logger (:data:`MCP_REQUEST_LOGGER`), which
+These lines share one logger (:data:`MCP_REQUEST_LOGGER`), which
 :func:`umbra_py.serve.serve` routes to stdout as bare JSON. ``umbra mcp``
 (stdio or ``--http``) emits the tool line on the same logger; stdio does not
 configure the handler, so it follows the process logger (stderr, not the
 JSON-RPC pipe).
 
+* :class:`HttpAccessLog` — one line per HTTP request on ``umbra serve
+  --public`` (``msg`` is ``http_request``). This is the line to count.
 * :class:`McpRequestLog` — one line per ``POST /mcp`` (``msg`` is
   ``mcp_request``), peeking at the JSON-RPC body.
 * :class:`StacSearchLog` — one line per ``GET`` or ``POST /search`` (``msg``
@@ -23,9 +25,11 @@ is :func:`_client_network_hash` of that same client: the first 16 hex
 characters of SHA-256 over ``24:<IPv4 /24>`` or ``64:<IPv6 /64>``. An
 IPv4-mapped IPv6 address uses the IPv4 ``/24``. The same prefix hashes the
 same on every replica. This module does not read the forwarding headers
-itself. A request that authenticated an API key adds ``key_id`` (the
-first 12 hex digits of the key hash). ``client_ip`` and ``client_net``
-stay. The secret and the email are not logged.
+itself. A valid, active API key adds ``key_id`` (the same 12 hex digits
+``umbra keys export`` prints, the first 12 of the key hash). Anonymous
+requests omit ``key_id``. An unknown, revoked, or malformed key is HTTP
+401 and that line omits ``key_id`` too. ``client_ip`` and ``client_net``
+stay. The secret, the rest of the hash, and the email are not logged.
 
 A search logs the client IP, the user agent, HTTP method, path, status and
 duration, plus the query parameters ``bbox``, ``datetime``, ``limit``,
@@ -218,9 +222,11 @@ def _client_ip(scope: Scope) -> str | None:
 
 
 def _key_id_field(scope: Mapping[str, Any]) -> dict[str, Any]:
-    """``key_id`` when the guard stored a 12-hex prefix. The address stays.
+    """``key_id`` when the guard accepted a valid, active key.
 
-    The secret is not on the scope, and this does not read the header.
+    The value is 12 hex digits. Anonymous requests and rejected keys leave
+    the scope empty, so the field is omitted. The secret is not on the
+    scope, and this does not read the header.
     """
     key_id = scope.get("umbra.key_id")
     if isinstance(key_id, str) and _KEY_ID.fullmatch(key_id):
@@ -521,6 +527,51 @@ def _search_record(scope: Scope, body: bytes, truncated: bool) -> dict[str, Any]
     record.update(_search_query_fields(scope))
     if scope.get("method") == "POST":
         record.update(_search_body_fields(body, truncated))
+    return record
+
+
+class HttpAccessLog:
+    """One JSON line per HTTP request on the public host.
+
+    Mounted outside the rate-limit guard and inside the client-IP rewrite,
+    so the line records the status the client got and the address the
+    limiter used. It does not read the body or the query string. ``path``
+    is the path only. A valid, active key adds ``key_id`` from the scope
+    the guard set. Anonymous requests and HTTP 401s omit it.
+
+    ``stac_search`` and ``mcp_request`` still describe those two routes.
+    Count requests from this line (``msg`` is ``http_request``): one request,
+    one line.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        await _observe(
+            self.app,
+            scope,
+            receive,
+            send,
+            read_body=False,
+            body_limit=0,
+            build_record=lambda _body, _truncated: _http_record(scope),
+        )
+
+
+def _http_record(scope: Scope) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "level": "info",
+        "msg": "http_request",
+        "client_ip": _client_ip(scope),
+        "user_agent": _header(scope, b"user-agent"),
+        "method": scope.get("method"),
+        "path": scope.get("path"),
+    }
+    record.update(_key_id_field(scope))
     return record
 
 
