@@ -22,6 +22,7 @@ from umbra_py.api_keys import (
     Signup,
     SignupError,
     digest_key,
+    key_id_for,
     keys_path_for,
     network_key,
     signup_from_mapping,
@@ -470,11 +471,234 @@ def test_keyed_search_log_keeps_the_address_and_omits_the_secret(tmp_path, monke
     assert search_lines
     line = search_lines[-1]
     assert line["client_ip"] == "203.0.113.81"
-    assert line["key_id"]
-    assert len(line["key_id"]) == 12
-    rendered = json.dumps(line)
+    assert line["key_id"] == key_id_for(digest_key(secret))
+    http_lines = [
+        item
+        for item in lines
+        if item.get("msg") == "http_request" and item.get("path") == "/search"
+    ]
+    assert http_lines[-1]["key_id"] == line["key_id"]
+    assert http_lines[-1]["status"] == 200
+    rendered = json.dumps(lines)
     assert secret not in rendered
     assert "ada@example.com" not in rendered
+
+
+def _json_logs(caplog) -> list[dict]:
+    return [
+        json.loads(rec.message)
+        for rec in caplog.records
+        if rec.name == "umbra_py.mcp.requests" and rec.message.startswith("{")
+    ]
+
+
+@pytestmark_public_app
+def test_request_log_names_a_valid_key_on_every_route(tmp_path, monkeypatch, caplog):
+    """A valid key is on the access line for every route. A 401 names nothing.
+
+    Anonymous lines omit ``key_id``. Unknown, revoked, and malformed keys
+    are HTTP 401 and omit it too. The token, the email, and the rest of
+    the hash stay out of the log.
+    """
+    from umbra_py import mcp_server as ms
+
+    def fake_search(
+        bbox: list[float] | None = None,
+        intersects: dict | None = None,
+        place: str | None = None,
+        area: str | None = None,
+        fuzzy: bool = False,
+        semantic: bool = False,
+        min_score: float = 0.0,
+        start: str | None = None,
+        end: str | None = None,
+        products: list[str] | None = None,
+        polarizations: list[str] | None = None,
+        min_incidence: float | None = None,
+        max_incidence: float | None = None,
+        max_resolution: float | None = None,
+        canonical: bool | None = None,
+        limit: int = 20,
+        max_per_task: int | None = None,
+        local: bool | None = None,
+    ) -> dict:
+        return {"count": 0, "items": []}
+
+    fake_search.__name__ = "search_catalog"
+    monkeypatch.setattr(ms, "search_catalog", fake_search)
+    index = _index(tmp_path)
+    app = serve.build_app(index, public=True, rate_limit=0, cache_dir=tmp_path / "art")
+    email = "log-check@example.com"
+    other_email = "second-log@example.com"
+    revoked_email = "revoked-log@example.com"
+    unknown = "umbra_unknown-token-should-not-be-logged"
+    malformed = "umbra_" + ("z" * 200)
+    spaced = "umbra_bad token"
+    with _client(app) as client:
+        issued = client.post(
+            "/keys",
+            json={"email": email},
+            headers={"x-real-ip": "198.51.100.30"},
+        )
+        assert issued.status_code == 201, issued.text
+        secret = issued.json()["key"]
+        key_id = key_id_for(digest_key(secret))
+        store = ApiKeyStore(keys_path_for(index))
+        revoked_secret, revoked = store.create(
+            Signup(revoked_email, None, None, None), signup_net="203.0.113.70"
+        )
+        store.revoke(key_id=revoked.key_id)
+        caplog.set_level(logging.INFO)
+        caplog.clear()
+        auth = {"authorization": f"Bearer {secret}", "x-real-ip": "203.0.113.81"}
+        routes = [
+            ("GET", "/search?limit=1&note=DoNotLogThisNote"),
+            ("GET", "/collections"),
+            ("GET", "/collections/umbra-open-data/items?limit=1"),
+            ("GET", "/collections/umbra-open-data/items/item-0"),
+            ("GET", "/artifacts/thumbnail/item-0.png"),
+            ("GET", "/stats"),
+        ]
+        seen_status: dict[str, int] = {}
+        for method, url in routes:
+            resp = client.request(method, url, headers=auth)
+            seen_status[url.split("?", 1)[0]] = resp.status_code
+            assert resp.status_code != 401, url
+        created = client.post("/keys", json={"email": other_email}, headers=auth)
+        assert created.status_code == 201, created.text
+        second_secret = created.json()["key"]
+        anon = client.get("/search?limit=1", headers={"x-real-ip": "203.0.113.82"})
+        assert anon.status_code == 200
+        denied_unknown = client.get(
+            "/search?limit=1",
+            headers={"authorization": f"Bearer {unknown}", "x-real-ip": "203.0.113.83"},
+        )
+        denied_revoked = client.get(
+            "/collections",
+            headers={
+                "authorization": f"Bearer {revoked_secret}",
+                "x-real-ip": "203.0.113.84",
+            },
+        )
+        denied_long = client.get(
+            "/artifacts/thumbnail/item-0.png",
+            headers={"authorization": f"Bearer {malformed}", "x-real-ip": "203.0.113.85"},
+        )
+        denied_space = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers={
+                "authorization": f"Bearer {spaced}",
+                "accept": "application/json, text/event-stream",
+                "x-real-ip": "203.0.113.86",
+            },
+        )
+        mcp = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "search_catalog", "arguments": {"limit": 1}},
+            },
+            headers={
+                **auth,
+                "accept": "application/json, text/event-stream",
+                "content-type": "application/json",
+            },
+        )
+        denied_mcp = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            headers={
+                "authorization": f"Bearer {unknown}",
+                "accept": "application/json, text/event-stream",
+                "content-type": "application/json",
+                "x-real-ip": "203.0.113.87",
+            },
+        )
+    assert seen_status["/search"] == 200
+    assert seen_status["/collections"] == 200
+    assert seen_status["/collections/umbra-open-data/items"] == 200
+    assert seen_status["/collections/umbra-open-data/items/item-0"] == 200
+    assert seen_status["/stats"] == 200
+    assert denied_unknown.status_code == 401
+    assert denied_revoked.status_code == 401
+    assert denied_long.status_code == 401
+    assert denied_space.status_code == 401
+    assert mcp.status_code == 200
+    assert denied_mcp.status_code == 401
+
+    lines = _json_logs(caplog)
+    http = [line for line in lines if line.get("msg") == "http_request"]
+    by_path: dict[str, list[dict]] = {}
+    for line in http:
+        by_path.setdefault(line["path"], []).append(line)
+
+    keyed_paths = [
+        "/search",
+        "/collections",
+        "/collections/umbra-open-data/items",
+        "/collections/umbra-open-data/items/item-0",
+        "/artifacts/thumbnail/item-0.png",
+        "/stats",
+        "/keys",
+        "/mcp",
+    ]
+    for path in keyed_paths:
+        keyed = [line for line in by_path[path] if line.get("key_id") == key_id]
+        assert keyed, path
+        assert all("note" not in json.dumps(line) for line in keyed)
+    anon_search = [line for line in by_path["/search"] if line.get("client_ip") == "203.0.113.82"]
+    assert len(anon_search) == 1
+    assert "key_id" not in anon_search[0]
+    assert anon_search[0]["status"] == 200
+
+    rejected = [line for line in http if line.get("status") == 401]
+    assert rejected
+    assert all("key_id" not in line for line in rejected)
+    assert any(line["path"] == "/mcp" for line in rejected)
+
+    search_ok = [
+        line
+        for line in lines
+        if line.get("msg") == "stac_search" and line.get("status") == 200 and line.get("key_id")
+    ]
+    assert search_ok[-1]["key_id"] == key_id
+    search_denied = [
+        line for line in lines if line.get("msg") == "stac_search" and line.get("status") == 401
+    ]
+    assert search_denied
+    assert all("key_id" not in line for line in search_denied)
+
+    mcp_requests = [line for line in lines if line.get("msg") == "mcp_request"]
+    assert mcp_requests
+    assert all(line.get("key_id") == key_id for line in mcp_requests)
+    tools = [line for line in lines if line.get("msg") == "mcp_tool"]
+    assert tools
+    assert tools[0]["key_id"] == key_id
+    assert tools[0]["tool"] == "search_catalog"
+
+    ours = "\n".join(rec.getMessage() for rec in caplog.records if rec.name.startswith("umbra_py."))
+    everything = "\n".join(rec.getMessage() for rec in caplog.records)
+    for hidden in (
+        secret,
+        second_secret,
+        revoked_secret,
+        unknown,
+        malformed,
+        spaced,
+        email,
+        other_email,
+        revoked_email,
+        digest_key(secret),
+        digest_key(unknown),
+        digest_key(revoked_secret),
+        revoked.key_id,
+        key_id_for(digest_key(unknown)),
+    ):
+        assert hidden not in everything
+    assert "DoNotLogThisNote" not in ours
 
 
 @pytestmark_public_app
@@ -923,6 +1147,8 @@ def test_hosted_limits_documents_the_key_and_the_cli():
     assert "--created" in page
     assert "umbra keys revoke --key-id" in page
     assert "`key_id`" in page
+    assert "http_request" in page
+    assert "Anonymous requests omit `key_id`" in page
     assert "api-keys.db" in page
     assert "accepted sign-up attempts" in page
     assert "successful creates" not in page

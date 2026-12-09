@@ -182,9 +182,14 @@ not spend that budget. The 429 names the sign-up cap and sends
 `/stats` does not include emails or keys. A request with `X-Umbra-Smoke: 1`
 is still excluded from the counter.
 
-Request logs may include `key_id`, the first 12 hex digits of the hash.
-They keep `client_ip` and `client_net`. They do not include the secret or
-the email.
+Every request on this host writes one `http_request` JSON line (`method`,
+`path`, `status`, `client_ip`, `user_agent`, `duration_ms`). A valid,
+active key adds `key_id`, the same 12 hex digits `umbra keys export`
+writes. Anonymous requests omit `key_id`. An unknown, revoked, or
+malformed key is HTTP 401, and that line omits `key_id` too. The secret,
+the rest of the hash, and the email are absent. Count usage from
+`http_request` (one line is one request). `stac_search`, `mcp_request`,
+and `mcp_tool` include the same `key_id` when that request authenticated.
 
 Operators revoke and export keys on the host, not over HTTP:
 
@@ -451,9 +456,13 @@ filters use `@message`. The same logger writes `mcp_request` (each
 `client_ip`. On this host that is `X-Real-IP`, or the trusted
 `X-Forwarded-For` hop (`UMBRA_TRUSTED_PROXY_HOPS`, default 1) when
 `X-Real-IP` is absent. `client_net` is only on `mcp_tool`, and it is the
-hash of that same address. A request that authenticated an API key also
-records `key_id`, the first 12 hex digits of the key hash. `client_ip` and
-`client_net` stay. The secret and the email are not logged.
+hash of that same address. `http_request` is one line per request on this
+host, including `/search`, `/mcp`, `/artifacts`, `/keys`, collections, and
+items. A valid, active key adds `key_id` there and on `stac_search`,
+`mcp_request`, and `mcp_tool`: the same 12 hex digits `umbra keys export`
+writes. Anonymous requests omit `key_id`. An HTTP 401 for an unknown,
+revoked, or malformed key omits `key_id` too. `client_ip` and `client_net`
+stay. The secret, the rest of the hash, and the email are not logged.
 
 A tool line has:
 
@@ -470,7 +479,7 @@ A tool line has:
 | `collection` | Present when `collection` or `collections` is a short token such as `umbra-open-data` |
 | `bbox`, `place` | True when that argument was set. The coordinates and the place name are not logged |
 | `client_net` | First 16 hex characters of SHA-256 over `24:<IPv4 /24>` or `64:<IPv6 /64>` of the same address `client_ip` records. An IPv4-mapped IPv6 address uses the IPv4 `/24`. The public host stores an IPv6 client as its `/64`, and that network hashes the same as any address inside it. The address is not logged. The same prefix hashes the same on every replica |
-| `key_id` | Present when the request authenticated an API key: the first 12 hex digits of the key hash. The secret is not logged |
+| `key_id` | Present when the request presented a valid, active API key: the same 12 hex digits `umbra keys export` writes. Anonymous requests omit `key_id`. HTTP 401 omits it too. The secret is not logged |
 
 `level` is `error` when `outcome` is not `ok`, and `info` otherwise.
 `@level:error AND @message:mcp_tool` is the failed tool calls.
@@ -489,6 +498,8 @@ print(hashlib.sha256(f"24:{net.network_address}".encode()).hexdigest()[:16])
 In the Railway log explorer (Observability) or `railway logs`:
 
 ```text
+@message:http_request
+@message:http_request AND @key_id:0123456789ab
 @message:mcp_tool
 @message:mcp_tool AND @tool:search_catalog
 @message:mcp_tool AND @outcome:ValueError
@@ -496,6 +507,17 @@ In the Railway log explorer (Observability) or `railway logs`:
 @message:mcp_tool AND @duration_ms:>=1000
 @message:mcp_tool AND @bbox:true
 @message:mcp_tool AND @client_net:<hash>
+```
+
+An anonymous `http_request` line has no `key_id` field. A keyed line looks
+like this (`0123456789ab` stands in for a real id):
+
+```json
+{"level":"info","msg":"http_request","client_ip":"203.0.113.9","user_agent":"stac-client/1.2","method":"GET","path":"/collections/umbra-open-data/items","key_id":"0123456789ab","status":200,"duration_ms":1.2}
+```
+
+```json
+{"level":"info","msg":"http_request","client_ip":"203.0.113.9","user_agent":"stac-client/1.2","method":"GET","path":"/search","status":200,"duration_ms":1.2}
 ```
 
 Railway's HTTP log stream (`@srcIp`, `@path`) is the edge's own record and
