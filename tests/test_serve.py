@@ -783,10 +783,10 @@ _PAGING_POLYGON = {
 def paging_client(tmp_path, sample_item_dict) -> TestClient:
     path = tmp_path / "paging.db"
     with CatalogIndex(path) as idx:
-        for item_id, task, day, time, tag, kind in _PAGING_ROWS:
+        for item_id, task, day, clock, tag, kind in _PAGING_ROWS:
             doc = copy.deepcopy(sample_item_dict)
             doc["id"] = item_id
-            doc["properties"]["datetime"] = f"{day}T{time}Z"
+            doc["properties"]["datetime"] = f"{day}T{clock}Z"
             if kind == "far":
                 doc["bbox"] = [0.0, 0.0, 1.0, 1.0]
                 doc["geometry"] = {

@@ -147,6 +147,10 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
   quicklook request.
 
 ### Security
+- **`stac-geoparquet` requires 0.9.1 or newer.** That release no longer
+  depends on `orjson`. `orjson` 3.13.0, still the newest release, is affected
+  by PYSEC-2026-4403, PYSEC-2026-4404, PYSEC-2026-4405, and PYSEC-2026-4406,
+  and no patched `orjson` is on PyPI. The `[export]` extra does not install it.
 - **Map pages pin CDN scripts and stylesheets with Subresource Integrity**
   (`leaflet@1.9.4`, `leaflet.markercluster@1.5.3`, `maplibre-gl@4.7.1`,
   `pmtiles@3.2.1`; the `geotiff.js` digest is now always applied) and send a
