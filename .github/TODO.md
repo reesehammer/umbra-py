@@ -151,6 +151,30 @@ When NLTK ships a release after 3.10.3 that contains that fix:
 
 ---
 
+## Python 3.10 `[langchain]` still installs vulnerable orjson
+
+- **Surfaced in:** the orjson pip-audit fix for #346.
+- **Code:** `pyproject.toml` (`langchain` extra → `langchain-core` → `langsmith`).
+
+The scheduled audit is Python 3.12. After `stac-geoparquet>=0.9.1`, that
+install does not include `orjson` (`stac-geoparquet` 0.9.1 uses the stdlib,
+and `langsmith` 0.16.12+ depends on `meteorjson` instead). On Python 3.10 the
+resolver stops at `langsmith` 0.14.x, which still requires `orjson>=3.9.14`,
+so `orjson` 3.13.0 (PYSEC-2026-4403, PYSEC-2026-4404, PYSEC-2026-4405,
+PYSEC-2026-4406) is installed. `langsmith>=0.15` requires Python 3.11, and no
+patched `orjson` release exists. Do not add `--ignore-vuln` for these ids on
+the 3.12 audit job; that would hide a regression if a 3.12 extra pulled
+`orjson` again.
+
+When a 3.10-compatible `langsmith` depends on `meteorjson`, or `orjson`
+publishes a fixed release:
+
+1. Floor that release on the `langchain` extra (or on `orjson`, if the fix is
+   an `orjson` release) so 3.10 cannot resolve back to 3.13.0.
+2. Delete this entry.
+
+---
+
 ## Narrated change in the demo store (both modes shipped — `STRATEGY.md` §8)
 
 - **Surfaced in:** the narration detection-floor PR (#193).
