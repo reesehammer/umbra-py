@@ -95,6 +95,23 @@ reproduce their scene set exactly. For a list of cities or AOIs,
 writes a manifest of the canonical GEC Spotlight scenes over each place,
 with the attribution lines.
 
+### UniSAR-7M / DINOSAR
+
+[UniSAR-7M](https://huggingface.co/datasets/YTang/UniSAR-7M) (Tang, Jin,
+Miao, Ji, Duan, Zhang & Wang, *International Journal of Digital Earth*,
+2026, DOI [10.1080/17538947.2026.2757416](https://doi.org/10.1080/17538947.2026.2757416))
+is a 7,047,666-sample SAR pretraining corpus for the DINOSAR
+self-supervised model. 1,958,835 samples are Umbra chips cut as
+non-overlapping 256×256 tiles from 994 open Umbra scenes (per Figure 2 of
+the paper; 2,274 commercial scenes total with Capella and ICEYE).
+
+The dataset card and paper do not publish a scene list. The paper states
+that processed tiles and metadata are available from the corresponding
+author on request. umbra-py did not build UniSAR-7M and does not
+reproduce it. If you hold the tile names and they carry the Umbra
+acquisition stem, you can resolve them to scenes with
+[Resolve tile names to scenes, and publish a scene manifest](../replace-crawler.md#resolve-tile-names-to-scenes-and-publish-a-scene-manifest).
+
 ## How umbra-py helps
 
 - **Index search** with polarization and incidence filters
