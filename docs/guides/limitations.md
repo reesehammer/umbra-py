@@ -51,8 +51,46 @@ or `sicd_calibration_types` before relying on it. The sample is not a census.
 
 A published `GEC` is already a geocoded GeoTIFF. Its pixels are relative
 amplitude, not a calibrated backscatter coefficient. Open GEC is 8-bit
-display-scaled data with nodata 0 and a floor at DN 1. Mask nodata 0 before
-a threshold or a statistic, and use SICD or CSI when dynamic range matters.
+display-scaled data with a floor at DN 1. Most open GECs tag nodata 0, but
+not all: in a 99-scene canonical sample from the index built 15 Dec 2026,
+93 had `nodata 0` and 6 had no nodata tag set. Mask nodata before a
+threshold or a statistic, and use SICD or CSI when dynamic range matters.
+
+## GEC geolocation
+
+Umbra states 8 m CE90 absolute positional accuracy for its products
+(Umbra Product Guide / UP42). NASA's CSDA Umbra SAR Quality Assessment
+Report (Rev 001, effective 9 Feb 2026) measured corner reflectors on
+2024–2025 Spotlight SICD scenes at Rosamond and Oklahoma and reported an
+absolute location error of about 16.4 m ± 13.6 m (5.3 m ± 4.6 m range,
+14.6 m ± 13.7 m azimuth), with some errors exceeding 50 m, and rated
+geometric performance "basic". That is a measurement of those scenes;
+your scene may differ.
+
+A GEC is "Geocoded Ellipsoid Corrected to WGS-84": the SICD projected
+onto a single flat height plane, not terrain-corrected. On the 3 Mar 2023
+Newcastle scene (`33e5c1c8-9b5f-56e4-b316-a7e30f99b464`), the published
+GEC matches `umbra convert`'s default flat projection to under 1 m.
+
+At steep (near-nadir) incidence, a height error magnifies into a
+cross-track (range) position shift. At 25.9° incidence, 1 m of height
+error shifts a pixel by about 2.1 m (`cot(incidence)`) along range, so
+relief or a reference-height offset shows up as a cross-track shift.
+Flatter incidence angles are much less sensitive.
+
+umbra-py reads and downloads the GEC. It does not correct, register,
+coregister, or validate geolocation. To shift one scene against a
+reference you trust (for example OSM roads or another image), use the
+rasterio recipe in
+[Replace your crawler](../replace-crawler.md#hand-a-gec-to-rasterio-for-a-user-side-shift).
+
+`umbra convert --dem auto --geoid auto` re-geocodes a SICD onto a DEM
+using the SICD's own geometry. On the Newcastle scene that moved the
+image about 80 m relative to the published GEC, without ground-truth
+validation — check against a reference before relying on it.
+
+Open GECs are rotated rasters: 99 of 99 sampled canonical GECs from the
+15 Dec 2026 index had non-zero affine rotation terms, not north-up.
 
 ## Search is a crawl unless you fetch the index
 
@@ -120,7 +158,7 @@ years, which is sparse. It does not follow cities. For example, no open scene
 touches the Hermosillo, Mexico box -111.15,28.915,-110.79,29.275, and the
 nearest is about 208 km away (checked 2026-12-02).
 
-Before concluding there is no coverage, check three things:
+Before concluding there is no coverage, check these things:
 
 - **The box.** Pad a town-sized Nominatim box to about 0.08 degrees. The hosted
   `area=` geocode fallback and `--place` use the raw rectangle and do not pad
@@ -129,6 +167,12 @@ Before concluding there is no coverage, check three things:
   filter rarely hides a scene that a SICD filter would show.
 - **The index date.** `/healthz` reports `built_at`; the archive grows in
   batches.
+- **Ambiguous place names.** Bare hosted `area=Dartmouth` geocodes to
+  Dartmouth College, New Hampshire, and returns 0 scenes.
+  `area=Dartmouth, Devon` (or `Dartmouth, UK`) resolves to Dartmouth, Devon
+  and returns the two items for the 1 Jul 2025 collect. Add a region or
+  country, or pass an explicit `bbox`. `umbra search --place` uses the same
+  Nominatim hit.
 
 If it is still zero, [Is my area covered?](../quickstart.md#is-my-area-covered)
 finds the nearest open scene. umbra-py cannot task a collect. Umbra's

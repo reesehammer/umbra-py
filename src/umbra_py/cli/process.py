@@ -1038,8 +1038,9 @@ def stack(
     "Pass a path to any raster rasterio can open (e.g. an EGM96/EGM2008 GeoTIFF), "
     "or 'auto' to fetch a global EGM geoid grid for the scene automatically. "
     "Global DEMs quote height above the geoid but SICD projects against the "
-    "ellipsoid, so this converts sampled DEM heights to HAE for survey-grade "
-    "placement over relief. Requires --dem.",
+    "ellipsoid, so this converts sampled DEM heights to HAE. The conversion "
+    "places each pixel on the DEM surface using the SICD's own geometry; "
+    "not validated against ground truth. Requires --dem.",
 )
 @click.option(
     "--rtc",

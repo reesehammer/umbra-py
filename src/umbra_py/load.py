@@ -16,7 +16,7 @@ for the requested window and resolution are streamed over HTTP range requests
 
 :func:`to_stack` is the *time series* half of the same verb. Elsewhere in the
 STAC ecosystem that step is ``stackstac`` / ``odc-stac``: search returns N
-scenes, and one call co-registers them onto a shared grid and hands back a
+scenes, and one call resamples them onto a shared grid and hands back a
 ``(time, y, x)`` datacube. Neither works against Umbra, because both assume a
 STAC *API* and a common projected grid, and Umbra's passes over one site land
 in whatever UTM zone (and at whatever extent) each acquisition happened to use.
@@ -247,6 +247,10 @@ def to_xarray(
     coordinate axes in the raster's native CRS, ready for the scientific Python
     stack. Only the requested window and resolution are streamed via HTTP range
     requests -- no full download.
+
+    Open GECs are rotated rasters (non-zero affine rotation terms, not
+    north-up). For a windowed read of a rotated GEC, use ``rasterio``
+    directly until rotated-GEC support lands here.
 
     Parameters
     ----------
@@ -1354,11 +1358,11 @@ def to_stack(
     speckle_filter: str | None = None,
     speckle_window: int = SPECKLE_WINDOW_DEFAULT,
 ) -> xr.DataArray:
-    """Co-register several acquisitions into one ``(time, y, x)`` datacube.
+    """Resample several acquisitions onto one shared ``(time, y, x)`` datacube.
 
     The multi-date companion to :func:`to_xarray`, and the missing primitive
     between *search* and *analysis*: hand it a search result and get back a
-    labelled :class:`xarray.DataArray` whose slices are pixel-aligned, so
+    labelled :class:`xarray.DataArray` whose slices share a pixel grid, so
     ``cube.mean("time")``, ``cube.std("time")`` and ``cube.diff("time")`` are
     honest per-ground-cell statistics rather than per-scene ones.
 
@@ -1366,7 +1370,8 @@ def to_stack(
     delivered in whatever UTM zone each acquisition used and at whatever extent
     it happened to cover, so every scene is warped to one shared grid derived
     from the requested ``extent`` -- **EPSG:4326** (lon/lat) by default, or the
-    projected CRS ``crs`` names when the cells have to be equal-area. Only
+    projected CRS ``crs`` names when the cells have to be equal-area. That warp
+    is a resample onto one grid, not a coregistration of scene content. Only
     decimated overviews are streamed via HTTP range requests -- no full download.
 
     Parameters

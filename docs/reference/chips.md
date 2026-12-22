@@ -24,6 +24,10 @@ rather than whole — which is where the cost of chipping the complex archive
 actually lives. It is lon/lat whatever the raster's CRS is, matching
 `to_stack(bbox=…)`.
 
+If you cut tiles with your own code instead of `umbra chips`, ship a scene
+manifest next to them:
+[Resolve tile names to scenes, and publish a scene manifest](../replace-crawler.md#resolve-tile-names-to-scenes-and-publish-a-scene-manifest).
+
 `--speckle-filter` / `speckle_filter=` on `SicdConversion` carries the
 [conversion's](convert.md) speckle averaging to a training set, which is a
 different trade there than it is for one scene: a single-look chip teaches a model

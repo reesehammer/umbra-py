@@ -50,15 +50,56 @@ indexed. The missing list is empty.
 `/healthz` `built_at` and the release notes are the live copy of these
 numbers. The dates above are the snapshot this page was checked against.
 
+### Static STAC coverage
+
+Walking Umbra's root `stac/catalog.json` is a different catalog from the
+weekly index. Checked 21–22 Dec 2026, that walk reaches **1,556 items**
+(28 from 2024, 1,528 from Jan–Aug 2025; nothing from Sep 2025 onward or
+2026), and **all 16,595 asset entries in those linked items have empty
+`href` strings**. There is also an unlinked `stac/2023/` tree and other
+unlinked item JSONs (6,005 unlinked JSONs total, some pointing to 404
+objects).
+
+By contrast, the weekly `umbra-open-data.parquet` snapshot (built by
+listing the live data prefixes `sar-data/tasks/`, `sar-data/task-data/`,
+and `open-data/` and reading each acquisition's sidecar) covers **17,320
+items / 11,816 unique captures** from Jan 2023 to Dec 2026 (21 Dec 2026
+build), including 5,218 legacy-layout items under `sar-data/tasks/`, with
+working public asset hrefs.
+
+Count items and unique captures by year from that parquet. Quote
+`"umbra-py:canonical"` so republished collects are not double-counted:
+
+```sql
+INSTALL httpfs; LOAD httpfs;
+SELECT year(datetime AT TIME ZONE 'UTC') AS year,
+       count(*) AS items,
+       count(*) FILTER (WHERE "umbra-py:canonical") AS collects
+FROM read_parquet('https://github.com/reesehammer/umbra-py/releases/download/catalog-index/umbra-open-data.parquet')
+GROUP BY 1 ORDER BY 1;
+```
+
+On the 21 Dec 2026 file that query returned 5,273 / 3,220 (2023),
+6,026 / 4,142 (2024), 5,304 / 3,743 (2025), and 717 / 711 (2026).
+
+Because the linked static STAC items have empty asset hrefs, scripts that
+list only `sar-data/task-data/{task_id}/` miss linked items whose
+canonical GEC is stored only under `sar-data/tasks/<name>/` (266 of the
+1,556 linked items), and for the remaining 1,290 return the `task-data/`
+copy (which can have a different STAC item ID and filename timestamp than
+the linked item). Checked 22 Dec 2026. The umbra-py index stores the
+public GEC href for each item and marks one copy per collect with
+`"umbra-py:canonical"`.
+
 ## Asset keys
 
 Asset schema v2 keys each product by a stable name. The original filename is
 `umbra-py:filename` on the asset (and `title`, when the asset had none). A
 second file of the same product is `gec_2`, `gec_3`, … in filename order.
 The canonical `*_GEC.tif` / `*_CPHD.cphd` / … name keeps the unsuffixed key.
-`umbra-py:asset_schema` is `2` on the collection, on each item, and (once the
-parquet is rebuilt) in the Parquet file metadata under `stac-geoparquet` →
-`collections` → `umbra-open-data`.
+`umbra-py:asset_schema` is `2` on the collection, on each item, and in the
+Parquet file metadata under `stac-geoparquet` → `collections` →
+`umbra-open-data`.
 
 | Key | File |
 | --- | --- |
@@ -78,12 +119,8 @@ not a product file and is not in the table. An item with no bake has no
 thumbnail asset.
 
 The API already serves these keys: `/search` rewrites an older index row on
-the way out. The `umbra-open-data.parquet` asset currently on `catalog-index`
-is still the previous export. Its `assets` column is a struct with one field
-per filename, and its `stac-geoparquet` metadata is `{"version": "1.0.0"}`
-with no `umbra-py:asset_schema`. The DuckDB program below is the v2 shape.
-It starts working when the next weekly rebuild publishes the file. Until
-that rebuild, `/search` is the interface that already returns v2 keys.
+the way out. The published `umbra-open-data.parquet` on `catalog-index` is
+already on this schema (asset schema 2).
 
 A file that matches none of the keys is `file` or `file_<ext>`. The longer
 note, including how `umbra-py:products` lines up with the keys, is
@@ -298,7 +335,7 @@ a bulk copy, `umbra index fetch` downloads the weekly
 
 The same collect is often published twice: once under `sar-data/task-data/`
 and once under `sar-data/tasks/<campaign>/`. Those are different STAC ids.
-The index keeps both. After the next rebuild, each item has
+The index keeps both. Each item has
 `umbra-py:canonical`. `true` is the copy to keep (newest `created`, then
 processor version, datetime, product count, a `task-data` href, then the
 lowest id — see [Local index](reference/index.md#republished-captures)).
@@ -310,8 +347,7 @@ are not the daily canary: the canary hits the API and parquet that are
 already published, and this filter is on the snapshot this change builds.
 `GET /search?canonical=true` is the HTTP form. `pystac-client` sends it as
 a query-extension predicate. DuckDB quotes `"umbra-py:canonical"` because
-the column name contains a colon. The column is absent until the weekly
-parquet is rebuilt from an index that has been linked.
+the column name contains a colon.
 
 ```python
 --8<-- "docs/examples/replace_crawler/canonical_get.py"
@@ -602,6 +638,105 @@ Umbra's notice for adapted materials, *SAR-derived data © YEAR Umbra Lab,
 Inc.*, with the acquisition year ([Citing](citing.md)). Keep both when you
 publish tiles made from these scenes.
 
+## Resolve tile names to scenes, and publish a scene manifest
+
+A chip or tile filename often starts with the Umbra acquisition stem
+`YYYY-MM-DD-HH-MM-SS_UMBRA-NN`. `CatalogIndex.find_by_asset_name(stem)`
+returns the matching items. The CLI form is `umbra info <stem>` (after
+`umbra index fetch`). The same lookup works for chips named by GEC
+filename stem, for example `<stem>_<mmsi>_<time>.npz` or
+`<stem>_<x>_<y>.png`. Republished copies of the same collect can have
+different stems, so always record the resolved `item_id` and `gec_href`.
+
+`umbra chips` already records `item_id` per chip, so datasets built with
+`umbra chips` need no extra step. This manifest records *which scenes*,
+not *which processing*. Unresolved stems are written separately rather
+than dropped.
+
+```python
+import csv
+import re
+from pathlib import Path
+
+from umbra_py import ATTRIBUTION, CatalogIndex
+
+STEM = re.compile(r"(\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}_UMBRA-\d+)")
+COPYRIGHT = "SAR-derived data © {year} Umbra Lab, Inc."
+
+names = sorted(Path("tiles").glob("*"))  # chip or tile filenames
+rows, unresolved = [], []
+with CatalogIndex.from_release() as index:
+    built_at = index.get_meta("built_at")
+    for path in names:
+        match = STEM.search(path.name)
+        if match is None:
+            unresolved.append({"name": path.name, "reason": "no acquisition stem"})
+            continue
+        stem = match.group(1)
+        hits = index.find_by_asset_name(stem)
+        if not hits:
+            unresolved.append({"name": path.name, "stem": stem, "reason": "no index match"})
+            continue
+        item = next(
+            (hit for hit in hits if hit.properties.get("umbra-py:canonical")),
+            hits[0],
+        )
+        year = item.datetime.year if item.datetime else ""
+        rows.append(
+            {
+                "stem": stem,
+                "item_id": item.id,
+                "n_matches": len(hits),
+                "datetime": item.datetime.isoformat() if item.datetime else "",
+                "platform": item.platform,
+                "mode": item.instrument_mode,
+                "orbit": item.properties.get("sat:orbit_state"),
+                "look": item.properties.get("sar:observation_direction"),
+                "incidence": item.incidence_angle,
+                "pol": ",".join(item.polarizations),
+                "canonical": item.properties.get("umbra-py:canonical"),
+                "products": ",".join(item.available_assets),
+                "gec_href": item.asset_href("GEC") if "GEC" in item.available_assets else "",
+                "index_built_at": built_at,
+                "attribution": ATTRIBUTION,
+                "copyright": COPYRIGHT.format(year=year),
+            }
+        )
+
+fields = [
+    "stem",
+    "item_id",
+    "n_matches",
+    "datetime",
+    "platform",
+    "mode",
+    "orbit",
+    "look",
+    "incidence",
+    "pol",
+    "canonical",
+    "products",
+    "gec_href",
+    "index_built_at",
+    "attribution",
+    "copyright",
+]
+with open("scene_manifest.csv", "w", newline="", encoding="utf-8") as f:
+    writer = csv.DictWriter(f, fieldnames=fields)
+    writer.writeheader()
+    writer.writerows(rows)
+with open("unresolved_stems.csv", "w", newline="", encoding="utf-8") as f:
+    writer = csv.DictWriter(f, fieldnames=["name", "stem", "reason"])
+    writer.writeheader()
+    writer.writerows(unresolved)
+print(len(rows), "resolved;", len(unresolved), "unresolved; index built", built_at)
+```
+
+Each row carries *Contains Umbra open data, licensed under CC BY 4.0.* and
+Umbra's notice for adapted materials, *SAR-derived data © YEAR Umbra Lab,
+Inc.*, with the acquisition year ([Citing](citing.md)). Keep both when you
+publish tiles made from these scenes.
+
 ## Pull a geometry-matched validation set
 
 A simulator, a registration method, or a detector is often checked against
@@ -869,3 +1004,39 @@ stamps on its outputs: *Contains Umbra open data, licensed under CC BY 4.0.*
 The copyright notice for adapted materials is on [Citing](citing.md). Every
 API response also sends that line as `X-Umbra-Attribution`, with
 `Link: rel="license"`.
+
+## Hand a GEC to rasterio for a user-side shift
+
+umbra-py does not estimate or correct geolocation. The shift comes from
+your own matching against a reference you trust (for example OSM roads or
+another image). A GEC is a rotated raster; a pure translation updates the
+geotransform without resampling. `rasterio` handles rotated GEC windowed
+reads cleanly.
+
+The Newcastle collect used in [GEC geolocation](guides/limitations.md#gec-geolocation)
+is one worked download. Create `--dest` first: if the directory is missing,
+`umbra download --dest ./newcastle` writes a file of that name.
+
+```bash
+mkdir -p ./newcastle
+umbra index fetch
+umbra search --local --bbox=-1.65,54.95,-1.57,55.00 --product GEC --limit 20
+umbra download 2023-03-03-21-09-03_UMBRA-05 --asset GEC --asset metadata --dest ./newcastle
+```
+
+`--asset metadata` is the sidecar JSON. Work on a copy of the GEC:
+
+```python
+# Bring your own shift. umbra-py does not estimate or correct geolocation.
+# A GEC is a rotated raster; a pure translation updates the geotransform without resampling.
+import rasterio
+from affine import Affine
+
+dx, dy = -80.0, -18.0  # metres east and north in the raster's CRS, from your own matching
+with rasterio.open("scene_GEC_shifted.tif", "r+") as ds:  # work on a copy
+    ds.transform = Affine.translation(dx, dy) * ds.transform
+```
+
+A height error produces a cross-track shift. The bearing of that shift is
+`view:azimuth` minus 180° (about 78.7° on Newcastle), which is a useful
+sanity check against the direction of a shift you measured.

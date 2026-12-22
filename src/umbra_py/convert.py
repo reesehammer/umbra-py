@@ -31,8 +31,9 @@ Global DEMs quote height above the *geoid* (EGM96/EGM2008), but SICD projects
 against the *ellipsoid*; the difference (the geoid undulation, up to ~±100 m) is
 a systematic geolocation error over relief. Pass ``geoid=`` — a path to an
 undulation grid, or ``"auto"`` to fetch a global EGM grid — to add that
-separation to the sampled DEM height before projecting, for survey-grade
-placement. Without it the DEM height is used as-is,
+separation to the sampled DEM height before projecting. The conversion
+places each pixel on the DEM surface using the SICD's own geometry; it is
+not validated against ground truth. Without it the DEM height is used as-is,
 correct to within the local geoid–ellipsoid separation and ample for map
 placement.
 
@@ -3471,8 +3472,10 @@ def sicd_to_geocoded_cog(
         (:func:`umbra_py.geoid.fetch_geoid_grid`). Global DEMs quote *orthometric*
         height above the geoid, but SICD projects against the *ellipsoid*, so with
         a DEM this adds ``N`` at each point to convert the sampled height to HAE
-        before projecting — survey-grade geolocation over relief. Requires ``dem``
-        (it corrects DEM heights); passing it without ``dem`` is an error. Where
+        before projecting. The conversion places each pixel on the DEM surface
+        using the SICD's own geometry; it is not validated against ground truth.
+        Requires ``dem`` (it corrects DEM heights); passing it without ``dem``
+        is an error. Where
         the grid has no coverage the undulation is taken as ``0`` (the DEM height
         is used uncorrected). ``None`` reads DEM heights as-is (correct to within
         the local geoid–ellipsoid separation, ample for map placement).
