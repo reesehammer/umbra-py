@@ -31,6 +31,16 @@ nothing installed.
 Hosted API ([api.umbra-py.space](https://api.umbra-py.space/)): best-effort
 99% monthly uptime, no SLA, 120 requests/minute, page size 10,000.
 [Limits, CORS, and the parquet fallback](https://umbra-py.space/hosted-limits/).
+Anonymous use is limited; a free key raises that limit.
+`POST /keys` or `umbra keys request --email you@example.com`
+([API keys](https://umbra-py.space/hosted-limits/#api-keys)):
+
+```bash
+curl -sS -X POST https://api.umbra-py.space/keys \
+  -H 'content-type: application/json' \
+  -d '{"email":"you@example.com"}'
+umbra keys request --email you@example.com
+```
 
 ## Install
 

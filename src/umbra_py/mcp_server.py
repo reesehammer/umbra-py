@@ -3280,7 +3280,11 @@ def build_server() -> MCPServer:
             "change (stamp_narration), grounded in a per-block decibel grid — "
             "and on a public host it is refused, because it would proxy Umbra "
             "COGs. Prefer search_catalog(area=..., fuzzy=True) "
-            "or find_repeat_sites before semantic=True. All data "
+            "or find_repeat_sites before semantic=True. On the hosted "
+            "community instance, anonymous calls are limited; an optional "
+            "API key from POST /keys or `umbra keys request --email "
+            "you@example.com` raises that limit. A hosted HTTP 429 means "
+            "that cap was hit: honor Retry-After, or request a key. All data "
             f"is {DATA_LICENSE}; keep the attribution line with any derived product." + archive_note
         ),
     )

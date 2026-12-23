@@ -977,6 +977,13 @@ def test_build_server_instructions_mention_archive_with_token(monkeypatch):
     assert "canopy-archive" in (server.instructions or "")
 
 
+def test_build_server_instructions_mention_optional_hosted_keys():
+    text = ms.build_server().instructions or ""
+    assert "POST /keys" in text
+    assert "umbra keys request --email" in text
+    assert "429" in text
+
+
 # --------------------------------------------------------------------------
 # Image tools + deterministic guards
 # --------------------------------------------------------------------------

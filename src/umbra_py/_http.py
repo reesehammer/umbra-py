@@ -10,12 +10,23 @@ import json
 import time
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from . import __version__
+
+#: Hosted community API. A 429 from this host is an anonymous cap, not S3.
+HOSTED_API_HOST = "api.umbra-py.space"
+
+#: Appended to a hosted-API 429 so the caller can request a free key.
+HOSTED_ANON_KEY_HINT = (
+    "Anonymous use of the hosted API is limited. For a higher limit, POST /keys "
+    "or run `umbra keys request --email you@example.com`. "
+    "See https://umbra-py.space/hosted-limits/#api-keys"
+)
 
 DEFAULT_TIMEOUT = 30
 
@@ -201,7 +212,16 @@ def get_json(url: str, session: requests.Session | None = None, **kwargs: Any) -
     sess = session or default_session()
     kwargs.setdefault("timeout", DEFAULT_TIMEOUT)
     resp = sess.get(url, **kwargs)
-    resp.raise_for_status()
+    try:
+        resp.raise_for_status()
+    except requests.HTTPError as exc:
+        if resp.status_code == 429 and urlparse(url).hostname == HOSTED_API_HOST:
+            raise requests.HTTPError(
+                f"{exc} {HOSTED_ANON_KEY_HINT}",
+                response=resp,
+                request=exc.request,
+            ) from exc
+        raise
     return resp.json()
 
 

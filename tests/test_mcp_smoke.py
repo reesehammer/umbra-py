@@ -195,6 +195,22 @@ def test_script_probe_sends_a_clean_api_key(monkeypatch):
     assert seen["auth"] is None
 
 
+def test_list_tool_names_429_mentions_the_key_cli():
+    from umbra_py.mcp_smoke import list_tool_names
+
+    def opener(request: urllib.request.Request, timeout: float = 0):
+        raise urllib.error.HTTPError(
+            request.full_url,
+            429,
+            "Too Many Requests",
+            hdrs=None,
+            fp=None,
+        )
+
+    with pytest.raises(ValueError, match="umbra keys request --email"):
+        list_tool_names(opener=opener)
+
+
 def test_assert_fails_when_a_stable_name_never_appears():
     slept: list[float] = []
     present = [name for name in STABLE_CORE if name != "quicklook"]

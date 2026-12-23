@@ -64,7 +64,10 @@ API (`umbra serve`) and MCP server sit on the same host.
 - Cite the software and attribute the imagery: [Citing](citing.md).
 - Connect [Claude Desktop or Claude Code](mcp.md) to the hosted MCP.
 - Read the [hosted API limits](hosted-limits.md): best-effort uptime, the
-  rate limit, page size, CORS, and the release fallback.
+  rate limit, page size, CORS, and the release fallback. Anonymous use of
+  the hosted API is limited; a free key raises that limit. Request one with
+  `POST /keys` or `umbra keys request --email you@example.com`
+  ([API keys](hosted-limits.md#api-keys)).
 - Reach for the [CLI reference](cli.md) or the API reference in the sidebar.
 
 ## License & attribution

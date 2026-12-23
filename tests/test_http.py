@@ -232,3 +232,33 @@ def test_safe_get_reads_an_allowlisted_body():
         raw = safe_get(base + "/item", lambda _url: True)
         assert raw == b'{"ok": true}'
         assert hits == ["/item"]
+
+
+def test_get_json_hosted_429_includes_the_key_hint(monkeypatch):
+    import responses
+
+    from umbra_py._http import HOSTED_ANON_KEY_HINT, get_json
+
+    url = "https://api.umbra-py.space/search?limit=1"
+    with responses.RequestsMock() as mock:
+        for _ in range(4):
+            mock.add(responses.GET, url, status=429, json={"error": "RateLimited"})
+        with pytest.raises(requests.HTTPError, match="umbra keys request --email") as caught:
+            get_json(url)
+        assert HOSTED_ANON_KEY_HINT in str(caught.value)
+        assert caught.value.response is not None
+        assert caught.value.response.status_code == 429
+
+
+def test_get_json_s3_429_does_not_add_the_hosted_key_hint():
+    import responses
+
+    from umbra_py._http import get_json
+
+    url = "https://umbra-open-data-catalog.s3.amazonaws.com/item.json"
+    with responses.RequestsMock() as mock:
+        for _ in range(4):
+            mock.add(responses.GET, url, status=429, json={"error": "SlowDown"})
+        with pytest.raises(requests.HTTPError) as caught:
+            get_json(url)
+        assert "umbra keys request" not in str(caught.value)

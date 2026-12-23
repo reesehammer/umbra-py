@@ -93,6 +93,21 @@ def test_landing_page_public_advertises_mcp_and_community_note():
     assert "quicklook" not in rels
 
 
+def test_landing_page_public_points_at_optional_api_keys():
+    page = serve.landing_page("http://localhost:8000/", mcp=True, public=True)
+    assert "Anonymous use is limited" in page["description"]
+    assert "free API key raises that limit" in page["description"]
+    assert "POST /keys" in page["description"]
+    help_link = next(link for link in page["links"] if link["rel"] == "help")
+    assert help_link["href"] == serve.KEY_DOCS_URL
+    assert help_link["href"] == "https://umbra-py.space/hosted-limits/#api-keys"
+    local = serve.landing_page("http://localhost:8000/")
+    assert "POST /keys" not in local["description"]
+    assert all(link["rel"] != "help" for link in local["links"])
+    rels = [link["rel"] for link in page["links"]]
+    assert rels.count("service-doc") == 1
+
+
 def test_collection_carries_license_and_temporal_extent():
     coll = serve.collection("http://localhost:8000", temporal=("2023-01-01", "2024-06-01"))
     assert coll["id"] == COLLECTION
