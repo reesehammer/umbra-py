@@ -4981,7 +4981,17 @@ def build_app(
                 headers={**_cors_origin_headers(), **headers},
             )
 
-        @app.get("/keys", tags=["Ops"])
+        @app.get(
+            "/keys",
+            tags=["Ops"],
+            response_class=Response,
+            responses={
+                200: {
+                    "description": "How to create an API key.",
+                    "content": {"text/plain": {"schema": {"type": "string"}}},
+                }
+            },
+        )
         async def get_keys() -> Response:
             """Explain how to create an API key. Does not issue a key."""
             text = (

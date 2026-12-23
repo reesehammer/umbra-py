@@ -725,6 +725,10 @@ def test_mcp_post_with_a_bad_umbra_key_is_401(tmp_path):
         spec = client.get("/openapi.json").json()
         assert "/keys" in spec["paths"]
         assert "get" in spec["paths"]["/keys"]
+        get_content = spec["paths"]["/keys"]["get"]["responses"]["200"]["content"]
+        assert "text/plain" in get_content
+        assert "application/json" not in get_content
+        assert get_content["text/plain"]["schema"] == {"type": "string"}
         post = spec["paths"]["/keys"]["post"]
         ref = post["responses"]["201"]["content"]["application/json"]
         assert ref["schema"] == {"$ref": "#/components/schemas/ApiKeyIssued"}
