@@ -343,6 +343,10 @@ PUBLIC_RATE_LIMIT = 120
 PUBLIC_RATE_WINDOW_S = 60.0
 PUBLIC_RATE_BURST = 16
 
+#: Anonymous responses add the key-docs ``Link`` when ``X-RateLimit-Remaining``
+#: is at or below this. 4 is one quarter of :data:`PUBLIC_RATE_BURST`.
+ANON_KEY_LINK_REMAINING = PUBLIC_RATE_BURST // 4
+
 #: ``Cache-Control`` for a public baked thumbnail. The URL is the item id, not
 #: a content hash, so ``immutable`` would keep a PNG a later sidecar replaces
 #: (a larger bake of the same product wins on merge). One day covers a browser
@@ -490,10 +494,19 @@ PUBLIC_SECRET_ENV = (
 #: that never reads the collection document still gets the attribution rule.
 LICENSE_URL = "https://umbra.space/open-data/"
 
+#: Docs for optional hosted API keys. Advertised on the public landing page
+#: and, for anonymous callers at or near the cap, as a ``Link`` beside license.
+KEY_DOCS_URL = "https://umbra-py.space/hosted-limits/#api-keys"
+
 #: Appended to the landing-page description when ``public=True``.
 COMMUNITY_INSTANCE_NOTE = (
     "Unofficial community instance, not an Umbra product. Asset hrefs point "
     f"at Umbra's public bucket -- stream them directly. {ATTRIBUTION}"
+)
+
+#: Public landing-page sentence: anonymous use is capped, a free key raises it.
+ANON_KEY_LANDING_NOTE = (
+    "Anonymous use is limited; a free API key raises that limit. Request one with POST /keys."
 )
 
 #: ``GET /sites`` defaults: the live-backend pool size (``limit``, bounded by
@@ -1034,7 +1047,15 @@ def landing_page(
         "snapshot is still accepted."
     )
     if public:
-        description = f"{description} {COMMUNITY_INSTANCE_NOTE}"
+        description = f"{description} {COMMUNITY_INSTANCE_NOTE} {ANON_KEY_LANDING_NOTE}"
+        links.append(
+            _link(
+                "help",
+                KEY_DOCS_URL,
+                type="text/html",
+                title="Hosted API keys (optional). POST /keys to request one.",
+            )
+        )
     return {
         "type": "Catalog",
         "stac_version": STAC_VERSION,
@@ -2832,8 +2853,35 @@ _ANON_KEY_HINT = (
     "For a higher limit, POST /keys: "
     "curl -sS -X POST https://api.umbra-py.space/keys "
     "-H 'content-type: application/json' "
-    """-d '{"email":"you@example.com"}'."""
+    """-d '{"email":"you@example.com"}'. """
+    "Or run `umbra keys request --email you@example.com`."
 )
+
+
+def license_link_header(*, key_docs: bool = False) -> str:
+    """RFC 8288 ``Link`` value. License is always present; key docs merge in.
+
+    Multiple links are comma-separated. ``key_docs`` adds ``rel="help"``
+    pointing at :data:`KEY_DOCS_URL`. Callers must not replace the license
+    entry.
+    """
+    value = f'<{LICENSE_URL}>; rel="license"'
+    if key_docs:
+        value = f'{value}, <{KEY_DOCS_URL}>; rel="help"'
+    return value
+
+
+def anon_key_link(*, public: bool, keyed: bool, status: int, remaining: int | None) -> bool:
+    """Whether an anonymous public response should advertise the key docs.
+
+    True on HTTP 429, and when ``X-RateLimit-Remaining`` is at or below
+    :data:`ANON_KEY_LINK_REMAINING`. Keyed requests never get the hint.
+    """
+    if not public or keyed:
+        return False
+    if status == 429:
+        return True
+    return remaining is not None and remaining <= ANON_KEY_LINK_REMAINING
 
 
 def in_flight_limited_body(
@@ -3297,16 +3345,21 @@ class BodyLimitMiddleware:
         if scope_name == "IP":
             body = {**body, "hint": f"{body['hint']} {_ANON_KEY_HINT}"}
         payload = json.dumps(body).encode("utf-8")
+        extra_headers = [
+            (b"retry-after", str(retry_after).encode("ascii")),
+            (b"x-ratelimit-limit", str(limiter.limit).encode("ascii")),
+            (b"x-ratelimit-remaining", b"0"),
+            _cors_origin_bytes(),
+        ]
+        if scope_name == "IP":
+            extra_headers.append(
+                (b"link", license_link_header(key_docs=True).encode("ascii")),
+            )
         await _send_json(
             send,
             429,
             payload,
-            extra_headers=[
-                (b"retry-after", str(retry_after).encode("ascii")),
-                (b"x-ratelimit-limit", str(limiter.limit).encode("ascii")),
-                (b"x-ratelimit-remaining", b"0"),
-                _cors_origin_bytes(),
-            ],
+            extra_headers=extra_headers,
         )
         return False
 
@@ -4335,7 +4388,7 @@ def build_app(
                 "X-RateLimit-Remaining": "0",
                 "X-Umbra-License": DATA_LICENSE,
                 "X-Umbra-Attribution": ATTRIBUTION,
-                "Link": f'<{LICENSE_URL}>; rel="license"',
+                "Link": license_link_header(key_docs=scope_name == "IP"),
                 **_cors_origin_headers(),
             },
         )
@@ -4348,7 +4401,7 @@ def build_app(
                 "Retry-After": str(DB_BUSY_RETRY_AFTER_S),
                 "X-Umbra-License": DATA_LICENSE,
                 "X-Umbra-Attribution": ATTRIBUTION,
-                "Link": f'<{LICENSE_URL}>; rel="license"',
+                "Link": license_link_header(),
                 **_cors_origin_headers(),
             },
         )
@@ -4401,7 +4454,7 @@ def build_app(
                                 "WWW-Authenticate": 'Bearer realm="umbra-py"',
                                 "X-Umbra-License": DATA_LICENSE,
                                 "X-Umbra-Attribution": ATTRIBUTION,
-                                "Link": f'<{LICENSE_URL}>; rel="license"',
+                                "Link": license_link_header(),
                                 **_cors_origin_headers(),
                             },
                         )
@@ -4416,7 +4469,15 @@ def build_app(
             response = await call_next(request)
             response.headers["X-Umbra-License"] = DATA_LICENSE
             response.headers["X-Umbra-Attribution"] = ATTRIBUTION
-            response.headers["Link"] = f'<{LICENSE_URL}>; rel="license"'
+            keyed = scope_name == "key"
+            response.headers["Link"] = license_link_header(
+                key_docs=anon_key_link(
+                    public=public,
+                    keyed=keyed,
+                    status=response.status_code,
+                    remaining=remaining,
+                )
+            )
             if active is not None:
                 response.headers.setdefault("X-RateLimit-Limit", str(active.limit))
                 if remaining is not None:
@@ -4918,6 +4979,34 @@ def build_app(
                 body,
                 status_code=status,
                 headers={**_cors_origin_headers(), **headers},
+            )
+
+        @app.get(
+            "/keys",
+            tags=["Ops"],
+            response_class=Response,
+            responses={
+                200: {
+                    "description": "How to create an API key.",
+                    "content": {"text/plain": {"schema": {"type": "string"}}},
+                }
+            },
+        )
+        async def get_keys() -> Response:
+            """Explain how to create an API key. Does not issue a key."""
+            text = (
+                "API keys are optional. POST JSON to /keys to create one. "
+                "The secret is shown once and cannot be recovered.\n\n"
+                "curl -sS -X POST https://api.umbra-py.space/keys "
+                "-H 'content-type: application/json' "
+                '-d \'{"email":"you@example.com"}\'\n\n'
+                "Or run: umbra keys request --email you@example.com\n\n"
+                f"Docs: {KEY_DOCS_URL}\n"
+            )
+            return Response(
+                content=text,
+                media_type="text/plain; charset=utf-8",
+                headers=_cors_origin_headers(),
             )
 
         @app.post("/keys", tags=["Ops"], responses={201: _KEY_RESPONSE})

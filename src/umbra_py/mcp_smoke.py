@@ -106,6 +106,15 @@ def list_tool_names(
     try:
         with opener(request, timeout=timeout) as response:
             raw = response.read().decode()
+    except urllib.error.HTTPError as exc:
+        hint = ""
+        if exc.code == 429:
+            hint = (
+                " Anonymous use of the hosted API is limited. For a higher "
+                "limit, POST /keys or run `umbra keys request --email "
+                "you@example.com`."
+            )
+        raise ValueError(f"MCP request failed: {exc}{hint}") from exc
     except urllib.error.URLError as exc:
         raise ValueError(f"MCP request failed: {exc}") from exc
     return tool_names_from_rpc(decode_rpc(raw))

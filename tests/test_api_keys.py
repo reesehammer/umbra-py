@@ -199,7 +199,11 @@ def test_signup_validates_email_stores_a_hash_and_is_rate_limited(tmp_path, monk
     headers = {"x-real-ip": "203.0.113.40"}
     caplog.set_level(logging.INFO, logger="umbra_py.api_keys")
     with _client(app) as client:
-        assert client.get("/keys", headers=headers).status_code == 404
+        explained = client.get("/keys", headers=headers)
+        assert explained.status_code == 200
+        assert "POST" in explained.text
+        assert "umbra keys request --email" in explained.text
+        assert explained.headers["content-type"].startswith("text/plain")
         bad = client.post("/keys", json={"email": "not-an-email"}, headers=headers)
         assert bad.status_code == 400
         assert _rows(keys_path_for(index)) == 0
@@ -720,7 +724,11 @@ def test_mcp_post_with_a_bad_umbra_key_is_401(tmp_path):
         assert other.status_code != 401
         spec = client.get("/openapi.json").json()
         assert "/keys" in spec["paths"]
-        assert "get" not in spec["paths"]["/keys"]
+        assert "get" in spec["paths"]["/keys"]
+        get_content = spec["paths"]["/keys"]["get"]["responses"]["200"]["content"]
+        assert "text/plain" in get_content
+        assert "application/json" not in get_content
+        assert get_content["text/plain"]["schema"] == {"type": "string"}
         post = spec["paths"]["/keys"]["post"]
         ref = post["responses"]["201"]["content"]["application/json"]
         assert ref["schema"] == {"$ref": "#/components/schemas/ApiKeyIssued"}
@@ -1169,3 +1177,102 @@ def test_hosted_limits_documents_the_key_and_the_cli():
     assert "api-keys.db" in changelog
     assert "umbria" not in page.lower()
     assert "umbria" not in changelog.lower()
+
+
+def _assert_license_and_optional_help(link: str, *, help_present: bool) -> None:
+    assert 'rel="license"' in link
+    assert serve.LICENSE_URL in link
+    if help_present:
+        assert 'rel="help"' in link
+        assert serve.KEY_DOCS_URL in link
+        assert link.index('rel="license"') < link.index('rel="help"')
+    else:
+        assert 'rel="help"' not in link
+        assert serve.KEY_DOCS_URL not in link
+
+
+@pytestmark_public_app
+def test_anonymous_429_and_low_remaining_merge_the_key_docs_link(tmp_path, monkeypatch):
+    _fast_search(monkeypatch)
+    index = _index(tmp_path)
+    app = serve.build_app(index, public=True, cache_dir=tmp_path / "art")
+    headers = {"x-real-ip": "203.0.113.80"}
+    with _client(app) as client:
+        first = client.get("/search?limit=1", headers=headers)
+        assert first.status_code == 200
+        remaining = int(first.headers["x-ratelimit-remaining"])
+        assert remaining > serve.ANON_KEY_LINK_REMAINING
+        _assert_license_and_optional_help(first.headers["Link"], help_present=False)
+        # Spend tokens until remaining is at the documented threshold.
+        while remaining > serve.ANON_KEY_LINK_REMAINING:
+            resp = client.get("/search?limit=1", headers=headers)
+            assert resp.status_code == 200
+            remaining = int(resp.headers["x-ratelimit-remaining"])
+        low = client.get("/search?limit=1", headers=headers)
+        # The previous loop already landed on the threshold; this call may
+        # still be allowed with remaining below it, or it may 429.
+        if low.status_code == 200:
+            assert int(low.headers["x-ratelimit-remaining"]) <= serve.ANON_KEY_LINK_REMAINING
+        _assert_license_and_optional_help(low.headers["Link"], help_present=True)
+        while True:
+            blocked = client.get("/search?limit=1", headers=headers)
+            if blocked.status_code == 429:
+                break
+            assert blocked.status_code == 200
+        _assert_license_and_optional_help(blocked.headers["Link"], help_present=True)
+        assert "POST /keys" in blocked.json()["hint"]
+        assert "umbra keys request --email" in blocked.json()["hint"]
+
+
+@pytestmark_public_app
+def test_keyed_responses_do_not_advertise_the_key_docs_link(tmp_path, monkeypatch):
+    _fast_search(monkeypatch)
+    monkeypatch.setattr(serve, "API_KEY_RATE_LIMIT", 4)
+    monkeypatch.setattr(serve, "API_KEY_BURST", 4)
+    index = _index(tmp_path)
+    app = serve.build_app(index, public=True, cache_dir=tmp_path / "art")
+    with _client(app) as client:
+        issued = client.post(
+            "/keys",
+            json={"email": "ada@example.com"},
+            headers={"x-real-ip": "198.51.100.80"},
+        )
+        secret = issued.json()["key"]
+        headers = {"authorization": f"Bearer {secret}", "x-real-ip": "203.0.113.81"}
+        ok = client.get("/search?limit=1", headers=headers)
+        assert ok.status_code == 200
+        _assert_license_and_optional_help(ok.headers["Link"], help_present=False)
+        for _ in range(3):
+            assert client.get("/search?limit=1", headers=headers).status_code == 200
+        over = client.get("/search?limit=1", headers=headers)
+        assert over.status_code == 429
+        _assert_license_and_optional_help(over.headers["Link"], help_present=False)
+        assert "POST /keys" not in over.json()["hint"]
+
+
+@pytestmark_serve
+def test_local_get_keys_stays_absent(tmp_path):
+    index = _index(tmp_path)
+    app = serve.build_app(index, cache_dir=tmp_path / "art")
+    with _client(app) as client:
+        assert client.get("/keys").status_code == 404
+
+
+def test_keys_request_429_mentions_the_cli(monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    def boom(request, timeout=30):
+        raise urllib.error.HTTPError(
+            request.full_url,
+            429,
+            "Too Many Requests",
+            hdrs={},
+            fp=__import__("io").BytesIO(b'{"message":"Sign-up rate limit exceeded"}'),
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    result = CliRunner().invoke(cli, ["keys", "request", "--email", "ada@example.com"])
+    assert result.exit_code != 0
+    assert "429" in result.output
+    assert "umbra keys request --email" in result.output

@@ -83,7 +83,14 @@ def keys_request(
             message = json.loads(detail).get("message") or detail
         except json.JSONDecodeError:
             message = detail or exc.reason
-        raise click.ClickException(f"HTTP {exc.code}: {message}") from exc
+        text = f"HTTP {exc.code}: {message}"
+        if exc.code == 429:
+            text = (
+                f"{text} Anonymous use of the hosted API is limited. "
+                "Retry this command after Retry-After, or wait and run "
+                "`umbra keys request --email you@example.com` again."
+            )
+        raise click.ClickException(text) from exc
     except urllib.error.URLError as exc:
         raise click.ClickException(f"Could not reach {_HOSTED_KEYS}: {exc.reason}") from exc
     if status != 201:

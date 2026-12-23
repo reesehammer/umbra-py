@@ -860,9 +860,11 @@ def test_stac_links_follow_the_edge_and_ignore_loopback_forwarding(tmp_path, mon
         assert reflected["links"][0]["href"].startswith("http://evil.example")
         railway = client.get("/", headers=edge).json()
         # Routes stay on the edge host. The weekly snapshot is a release file.
+        # The optional-key docs live on the project site, not this host.
         assert all(
             link["href"].startswith("https://api.umbra-py.space")
             or link["href"] == CATALOG_INDEX_DB_URL
+            or link["href"] == serve.KEY_DOCS_URL
             for link in railway["links"]
         )
         forwarded_host = client.get(
