@@ -12,8 +12,10 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
 ### Fixed
 - Read-only SQLite opens build a `file:` URI that Windows can parse
   (`file:///C:/Users/me/catalog.db?mode=ro`), including paths with spaces,
-  `#`, `?`, or `%`. Thumbnail sidecar counts and thumbnail merges use the
-  same URI, so a drive-letter path no longer becomes `file:C%3A/...`.
+  `#`, `?`, or `%`. UNC paths use an empty authority
+  (`file:////server/share/catalog.db`). Thumbnail sidecar counts, thumbnail
+  merges, and the search R-tree attach use the same URI, so a drive-letter
+  path no longer becomes `file:C%3A/...`.
 - The replace-crawler canary accepts `assets.thumbnail` on hosted search
   results. From 2026-11-12 the daily check failed because items in the Nepal
   GEC example that have a baked preview also carry that key, which is not a

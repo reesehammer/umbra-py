@@ -24,7 +24,7 @@ Requires **Python 3.10+**.
 On Windows, core `pip install umbra-py` (search, download, and the local
 index) is pure Python: `requests`, `click`, and `defusedxml`. The default
 index path is `%USERPROFILE%\.cache\umbra-py\catalog.db` unless
-`UMBRA_INDEX_DB` is set.
+`UMBRA_INDEX_DB` or `XDG_CACHE_HOME` is set.
 
 ## Choosing extras
 

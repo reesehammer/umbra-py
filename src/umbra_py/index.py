@@ -42,7 +42,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
-from pathlib import Path, PurePath
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
@@ -1907,26 +1907,35 @@ def asset_name_error_text(exc: CatalogError) -> str:
     return str(exc)
 
 
+def _sqlite_file_uri_from_as_uri(uri: str) -> str:
+    """Rewrite a ``Path.as_uri()`` result for SQLite's URI parser.
+
+    SQLite accepts only an empty authority or ``localhost``, so a UNC URI
+    ``file://server/share/...`` becomes ``file:////server/share/...``.
+    """
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        authority = uri.removeprefix("file://").split("/", 1)[0]
+        if authority.lower() != "localhost":
+            return "file:////" + uri.removeprefix("file://")
+    return uri
+
+
+def _sqlite_file_uri(path: str | os.PathLike) -> str:
+    """RFC 8089 ``file:`` URI for ``path``, rewritten for SQLite's URI parser.
+
+    ``Path.absolute().as_uri()`` keeps Windows drive letters and does not follow
+    mapped drives onto UNC. ``#``, ``?``, ``%``, and spaces are percent-encoded.
+    """
+    return _sqlite_file_uri_from_as_uri(Path(path).absolute().as_uri())
+
+
 def _sqlite_ro_uri(path: str | os.PathLike) -> str:
     """SQLite URI that opens ``path`` with ``mode=ro``.
 
-    ``Path.resolve().as_uri()`` builds an RFC 8089 ``file:`` URI that SQLite's
-    ``uri=True`` parser accepts on POSIX and Windows: ``file:///tmp/catalog.db``,
-    ``file:///C:/Users/me/catalog.db`` (drive colon kept), and UNC
-    ``file://server/share/catalog.db``. ``#``, ``?``, ``%``, and spaces are
-    percent-encoded so they are not read as URI syntax. A ``PureWindowsPath``
-    or ``PurePosixPath`` is accepted as already-absolute input so Windows
-    layouts can be checked on Linux. The connection cannot create the file or
-    write it. A later ``INSERT`` / ``UPDATE`` raises ``sqlite3.OperationalError``
-    rather than persisting.
+    The connection cannot create the file or write it. A later ``INSERT`` /
+    ``UPDATE`` raises ``sqlite3.OperationalError`` rather than persisting.
     """
-    if isinstance(path, PurePath) and not isinstance(path, Path):
-        target: PurePath = path
-        if not target.is_absolute():
-            raise ValueError(f"SQLite URI needs an absolute path, got {path!s}")
-    else:
-        target = Path(path).resolve()
-    return f"{target.as_uri()}?mode=ro"
+    return f"{_sqlite_file_uri(path)}?mode=ro"
 
 
 def _baked_thumbnail_row(conn: sqlite3.Connection, item_id: str) -> tuple[Any, ...] | None:
@@ -4186,7 +4195,7 @@ def _write_rtree_file(catalog: Path, dest: Path) -> int:
     os.close(fd)
     tmp = Path(tmp_name)
     try:
-        conn = sqlite3.connect(tmp)
+        conn = sqlite3.connect(tmp, uri=True)
         try:
             conn.execute("PRAGMA journal_mode = OFF")
             conn.execute("PRAGMA synchronous = OFF")

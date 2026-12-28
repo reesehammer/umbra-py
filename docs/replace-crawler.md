@@ -20,9 +20,7 @@ calendar and a search for the last few days is often empty. `GET /healthz`
 reports `built_at` and `items`. The collection's temporal extent is the same
 window. On 2026-12-28 the published snapshot was built 2026-12-28:
 17,321 items (11,817 unique captures), acquisitions from 2023-01-16 through
-2026-12-14. The thumbnail sidecar published beside that index still reports
-17,316 previews from the 2026-12-21 bake; the 2026-12-28 thumbnail parts
-were not yet a complete manifest when this page was checked.
+2026-12-14.
 
 A local index can be fresher than that weekly snapshot. `umbra index fetch`
 downloads the published `catalog.db`. `umbra index update` then re-walks
