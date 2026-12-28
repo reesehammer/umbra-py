@@ -390,13 +390,17 @@ def test_workflows_pin_ubuntu_24_04():
     """GitHub starts moving ubuntu-latest to Ubuntu 26 on 2026-10-19.
 
     Every workflow job names ubuntu-24.04 so that migration does not change
-    the runner under a weekly publish or a pull-request build.
+    the runner under a weekly publish or a pull-request build. The core
+    Windows job is the one exception: it pins windows-latest.
     """
     for path in sorted(WORKFLOW_DIR.glob("*.yml")):
         text = path.read_text(encoding="utf-8")
         assert "ubuntu-latest" not in text, path.name
         document = yaml.safe_load(text)
         for job_name, job in (document.get("jobs") or {}).items():
+            if path.name == "ci.yml" and job_name == "test-windows":
+                assert job.get("runs-on") == "windows-latest", f"{path.name}:{job_name}"
+                continue
             assert job.get("runs-on") == "ubuntu-24.04", f"{path.name}:{job_name}"
 
 

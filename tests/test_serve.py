@@ -28,7 +28,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from umbra_py import serve  # noqa: E402
 from umbra_py.exceptions import GeocodeError  # noqa: E402
-from umbra_py.index import CatalogIndex  # noqa: E402
+from umbra_py.index import CatalogIndex, _sqlite_ro_uri  # noqa: E402
 from umbra_py.models import UmbraItem  # noqa: E402
 
 DATA_DIR = Path(__file__).parent / "data"
@@ -333,7 +333,7 @@ def test_healthz_is_served_only_after_the_spatial_index_is_built(index_path):
         assert hashlib.sha256(Path(index_path).read_bytes()).hexdigest() == before
         sidecar = default_rtree_path(index_path)
         assert sidecar.is_file()
-        ready = sqlite3.connect(f"file:{index_path}?mode=ro", uri=True)
+        ready = sqlite3.connect(_sqlite_ro_uri(index_path), uri=True)
         try:
             names = {row[0] for row in ready.execute("SELECT name FROM sqlite_master")}
         finally:

@@ -81,7 +81,7 @@ def _fake_catalog(items: list[UmbraItem]):
 
 def test_readonly_uri_is_mode_ro(tmp_path):
     path = tmp_path / "catalog.db"
-    assert _sqlite_ro_uri(path) == f"file:{path.as_posix()}?mode=ro"
+    assert _sqlite_ro_uri(path) == f"{path.resolve().as_uri()}?mode=ro"
 
 
 def test_readonly_open_reads_and_refuses_writes(tmp_path):

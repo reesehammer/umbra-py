@@ -5,7 +5,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
-from umbra_py.index import BakedPreview, CatalogIndex, default_index_path, read_baked_thumbnail
+from umbra_py.index import (
+    BakedPreview,
+    CatalogIndex,
+    _sqlite_ro_uri,
+    default_index_path,
+    read_baked_thumbnail,
+)
 from umbra_py.models import UmbraItem
 
 _BUCKET = "https://s3.us-west-2.amazonaws.com/umbra-open-data-catalog"
@@ -172,7 +178,7 @@ def test_bbox_product_search_uses_the_rtree(tmp_path):
     before = hashlib.sha256(path.read_bytes()).hexdigest()
     _prepare(path)
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
-    ro = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    ro = sqlite3.connect(_sqlite_ro_uri(path), uri=True)
     try:
         names = {row[0] for row in ro.execute("SELECT name FROM sqlite_master")}
     finally:
@@ -535,7 +541,7 @@ def test_schema_stays_v8_when_the_sidecar_is_built(tmp_path):
         idx.commit()
     assert prepare_search_index(path) is True
     assert default_rtree_path(path).is_file()
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True)
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}

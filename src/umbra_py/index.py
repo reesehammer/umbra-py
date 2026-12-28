@@ -42,7 +42,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
@@ -357,7 +357,7 @@ def thumbs_pending(path: str | os.PathLike) -> bool:
     db = Path(path)
     if not db.exists():
         return False
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    conn = sqlite3.connect(_sqlite_ro_uri(db), uri=True)
     try:
         try:
             row = conn.execute(
@@ -1474,7 +1474,7 @@ def refresh_thumbnails_from_release(
 
 def _apply_thumbnails(conn: sqlite3.Connection, source: Path, *, overwrite: bool) -> int:
     """Run :meth:`CatalogIndex.import_thumbnails`' UPDATEs on ``conn``; no commit."""
-    side = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    side = sqlite3.connect(_sqlite_ro_uri(source), uri=True)
     try:
         try:
             columns = {row[1] for row in side.execute("PRAGMA table_info(thumbnails)")}
@@ -1542,9 +1542,9 @@ def _merge_growth(dest: Path, source: Path, *, overwrite: bool) -> tuple[int | N
     blob I/O. Falls back to ``(None, sidecar file size)`` if the query fails.
     """
     try:
-        conn = sqlite3.connect(f"file:{dest}?mode=ro", uri=True)
+        conn = sqlite3.connect(_sqlite_ro_uri(dest), uri=True)
         try:
-            conn.execute("ATTACH DATABASE ? AS side", (f"file:{source}?mode=ro",))
+            conn.execute("ATTACH DATABASE ? AS side", (_sqlite_ro_uri(source),))
             columns = {row[1] for row in conn.execute("PRAGMA side.table_info(thumbnails)")}
             size = "s.size" if "size" in columns else "NULL"
             asset = "s.asset" if "asset" in columns else "NULL"
@@ -1907,15 +1907,26 @@ def asset_name_error_text(exc: CatalogError) -> str:
     return str(exc)
 
 
-def _sqlite_ro_uri(path: Path) -> str:
+def _sqlite_ro_uri(path: str | os.PathLike) -> str:
     """SQLite URI that opens ``path`` with ``mode=ro``.
 
-    ``quote`` percent-encodes ``#`` and ``%``, so a snapshot path that contains
-    either still opens. The connection cannot create the file or write it. A
-    later ``INSERT`` / ``UPDATE`` raises ``sqlite3.OperationalError`` rather
-    than persisting.
+    ``Path.resolve().as_uri()`` builds an RFC 8089 ``file:`` URI that SQLite's
+    ``uri=True`` parser accepts on POSIX and Windows: ``file:///tmp/catalog.db``,
+    ``file:///C:/Users/me/catalog.db`` (drive colon kept), and UNC
+    ``file://server/share/catalog.db``. ``#``, ``?``, ``%``, and spaces are
+    percent-encoded so they are not read as URI syntax. A ``PureWindowsPath``
+    or ``PurePosixPath`` is accepted as already-absolute input so Windows
+    layouts can be checked on Linux. The connection cannot create the file or
+    write it. A later ``INSERT`` / ``UPDATE`` raises ``sqlite3.OperationalError``
+    rather than persisting.
     """
-    return f"file:{quote(path.as_posix(), safe='/')}?mode=ro"
+    if isinstance(path, PurePath) and not isinstance(path, Path):
+        target: PurePath = path
+        if not target.is_absolute():
+            raise ValueError(f"SQLite URI needs an absolute path, got {path!s}")
+    else:
+        target = Path(path).resolve()
+    return f"{target.as_uri()}?mode=ro"
 
 
 def _baked_thumbnail_row(conn: sqlite3.Connection, item_id: str) -> tuple[Any, ...] | None:

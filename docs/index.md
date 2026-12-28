@@ -23,8 +23,8 @@ API (`umbra serve`) and MCP server sit on the same host.
     (`umbra serve`, hosted at [https://api.umbra-py.space/](https://api.umbra-py.space/)),
     and an MCP server all ship.
     This is not an InSAR toolbox — see [limitations](guides/limitations.md).
-    The weekly index reflects what Umbra has published: as of 2026-10-14,
-    `built_at` 2026-10-08, newest plausible acquisition 2026-09-13.
+    The weekly index reflects what Umbra has published: as of 2026-12-28,
+    `built_at` 2026-12-28, 17,321 items, newest acquisition 2026-12-14.
     Not affiliated with Umbra Lab, Inc.
 
 <div id="umbra-usage" hidden>
@@ -56,7 +56,8 @@ API (`umbra serve`) and MCP server sit on the same host.
 
 - [Install](install.md) the right extras for what you need.
 - Work through the [Quickstart](quickstart.md).
-- Listing the open-data bucket yourself? [Replace your crawler](replace-crawler.md).
+- Listing the open-data bucket yourself? [Replace your crawler](replace-crawler.md)
+  covers index provenance, coverage, validation, and freshness.
 - Explore the [example notebooks](guides/notebooks.md).
 - Need phase? [Complex products (SICD/CPHD)](guides/complex-downstream.md)
   — download and stop; convert discards phase.
