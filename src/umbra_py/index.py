@@ -1910,12 +1910,12 @@ def asset_name_error_text(exc: CatalogError) -> str:
 def _sqlite_file_uri_from_as_uri(uri: str) -> str:
     """Rewrite a ``Path.as_uri()`` result for SQLite's URI parser.
 
-    SQLite accepts only an empty authority or ``localhost``, so a UNC URI
+    SQLite accepts only an empty authority, so a UNC URI
     ``file://server/share/...`` becomes ``file:////server/share/...``.
     """
     if uri.startswith("file://") and not uri.startswith("file:///"):
         authority = uri.removeprefix("file://").split("/", 1)[0]
-        if authority.lower() != "localhost":
+        if authority:
             return "file:////" + uri.removeprefix("file://")
     return uri
 

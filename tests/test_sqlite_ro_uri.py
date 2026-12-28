@@ -73,7 +73,7 @@ def test_relative_path_is_made_absolute_before_the_uri(tmp_path, monkeypatch):
         ("file:///c:/data/catalog.db", "file:///c:/data/catalog.db"),
         ("file://server/share/catalog.db", "file:////server/share/catalog.db"),
         ("file://server/share/a%20b/catalog.db", "file:////server/share/a%20b/catalog.db"),
-        ("file://localhost/tmp/catalog.db", "file://localhost/tmp/catalog.db"),
+        ("file://localhost/share/catalog.db", "file:////localhost/share/catalog.db"),
         (
             "file:///tmp/a%20b/c%23d%25e%3Ff/catalog.db",
             "file:///tmp/a%20b/c%23d%25e%3Ff/catalog.db",
