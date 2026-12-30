@@ -303,7 +303,7 @@ def change(
             raise click.ClickException(str(exc)) from exc
 
         sidecar = Path(out_path).with_suffix(".narration.json")
-        sidecar.write_text(json.dumps(narration.to_dict(), indent=2))
+        sidecar.write_text(json.dumps(narration.to_dict(), indent=2), encoding="utf-8")
         sidecars["narration"] = sidecar
         if not as_json:
             click.echo(f"Wrote change composite to {path}")

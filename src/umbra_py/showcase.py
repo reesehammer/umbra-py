@@ -1022,7 +1022,8 @@ def assemble_showcase(
             featured=featured,
             featured_view=featured_view,
             **showcase_kwargs,
-        )
+        ),
+        encoding="utf-8",
     )
     return index
 
@@ -1117,7 +1118,7 @@ def _narrate_featured(
     if not document:
         return None, None
     narration_path = out_dir / f"{stem}.narration.json"
-    narration_path.write_text(json.dumps(document, indent=2))
+    narration_path.write_text(json.dumps(document, indent=2), encoding="utf-8")
     summary = document.get("summary")
     return (summary or None), f"{FEATURED_DIR}/{narration_path.name}"
 

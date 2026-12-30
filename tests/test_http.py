@@ -1,4 +1,3 @@
-import select
 import threading
 import time
 from contextlib import contextmanager
@@ -147,8 +146,9 @@ def _listener():
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.end_headers()
-                # select, not time.sleep: the HTTP tests stub the latter.
-                select.select([], [], [], 5)
+                # Event.wait, not time.sleep: the HTTP tests stub the latter.
+                # Windows select() rejects three empty fd lists (WinError 10022).
+                threading.Event().wait(5)
                 try:
                     self.wfile.write(b"x")
                     self.wfile.flush()

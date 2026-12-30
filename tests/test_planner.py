@@ -9,6 +9,7 @@ command rendering, and the CLI wiring with a fake planner.
 from __future__ import annotations
 
 import json
+import shlex
 from datetime import date
 
 import pytest
@@ -617,7 +618,7 @@ def test_cli_ask_aoi_renders_an_intersects_command(aoi_plan, delta_file):
     result = CliRunner().invoke(cli, ["ask", "scenes over the delta", "--aoi", str(delta_file)])
     assert result.exit_code == 0, result.output
     # The file stem names the area, and the audited command points back at the file.
-    assert f"--intersects {delta_file}" in result.output
+    assert f"--intersects {shlex.quote(str(delta_file))}" in result.output
 
 
 def test_cli_ask_aoi_run_sends_the_polygon_to_the_backend(
@@ -654,7 +655,7 @@ def test_cli_ask_aoi_accepts_an_explicit_name(monkeypatch, delta_file):
     monkeypatch.setattr(planner_mod, "default_planner", lambda **k: lambda m: reply)
     result = CliRunner().invoke(cli, ["ask", "q", "--aoi", f"wetland={delta_file}"])
     assert result.exit_code == 0, result.output
-    assert f"--intersects {delta_file}" in result.output
+    assert f"--intersects {shlex.quote(str(delta_file))}" in result.output
 
 
 def test_cli_ask_aoi_refuses_two_areas_with_the_same_name(aoi_plan, delta_file, tmp_path):

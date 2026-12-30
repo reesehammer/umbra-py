@@ -13,15 +13,23 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "docker-build-ci.sh"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "docker.yml"
 RATE_LIMIT = "429 Too Many Requests - toomanyrequests: Data limit exceeded"
+# The retry helper is a bash script, and the fake ``docker`` is a shebang
+# POSIX executable. Workflow YAML checks below still run on Windows.
+_POSIX_DOCKER_SCRIPT = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="docker-build-ci.sh is bash and the fake docker is a POSIX shebang script",
+)
 
 
 def _mirror_python() -> str:
@@ -89,6 +97,7 @@ def _limited(count: int) -> str:
     return "\n".join(f"1:{RATE_LIMIT}" for _ in range(count))
 
 
+@_POSIX_DOCKER_SCRIPT
 def test_rate_limit_retries_then_succeeds_without_the_mirror(tmp_path: Path):
     result = _run(tmp_path, _limited(2) + "\n0\n")
     assert result.returncode == 0, result.stderr
@@ -101,6 +110,7 @@ def test_rate_limit_retries_then_succeeds_without_the_mirror(tmp_path: Path):
     assert RATE_LIMIT in result.stdout
 
 
+@_POSIX_DOCKER_SCRIPT
 def test_timestamp_and_digest_are_not_a_rate_limit(tmp_path: Path):
     """`#11 3.429` and a sha256 that contains 429 must not be retried."""
     message = (
@@ -115,6 +125,7 @@ def test_timestamp_and_digest_are_not_a_rate_limit(tmp_path: Path):
     assert "rate-limited" not in result.stderr
 
 
+@_POSIX_DOCKER_SCRIPT
 def test_exhausted_ecr_retries_fall_back_to_the_mirror(tmp_path: Path):
     result = _run(tmp_path, _limited(5) + "\n0\n")
     assert result.returncode == 0, result.stderr
@@ -126,12 +137,14 @@ def test_exhausted_ecr_retries_fall_back_to_the_mirror(tmp_path: Path):
     assert f"building from {mirror}" in result.stderr
 
 
+@_POSIX_DOCKER_SCRIPT
 def test_mirror_error_keeps_its_exit_code(tmp_path: Path):
     result = _run(tmp_path, _limited(5) + "\n3:manifest unknown\n")
     assert result.returncode == 3
     assert len(_calls(tmp_path)) == 6
 
 
+@_POSIX_DOCKER_SCRIPT
 def test_both_registries_rate_limited_exits_1(tmp_path: Path):
     result = _run(tmp_path, _limited(8) + "\n")
     assert result.returncode == 1

@@ -943,7 +943,7 @@ def save_viewer(pmtiles_url: str, dest: str | os.PathLike, **kwargs: Any) -> Pat
     """Render a MapLibre viewer for ``pmtiles_url`` and write it to ``dest``."""
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(build_viewer(pmtiles_url, **kwargs))
+    dest.write_text(build_viewer(pmtiles_url, **kwargs), encoding="utf-8")
     return dest
 
 

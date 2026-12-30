@@ -622,7 +622,7 @@ def save_demo(items: Iterable[UmbraItem], dest: str | os.PathLike, **kwargs: Any
     """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(build_demo(items, **kwargs))
+    dest.write_text(build_demo(items, **kwargs), encoding="utf-8")
     return dest
 
 

@@ -16,6 +16,15 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
   (`file:////server/share/catalog.db`). Thumbnail sidecar counts, thumbnail
   merges, and the search R-tree attach use the same URI, so a drive-letter
   path no longer becomes `file:C%3A/...`.
+- The search R-tree sidecar builds on Windows. Flushing the temp file no
+  longer fails with `[Errno 9] Bad file descriptor`.
+- Showcase, gallery, demo, and PMTiles HTML pages are written as UTF-8, so
+  Windows no longer raises `UnicodeEncodeError` on the map and gallery
+  symbols those pages contain.
+- Local `umbra serve` still answers `HEAD /artifacts/thumbnail/{id}.png`
+  with HTTP 405. FastAPI 0.170 / Starlette 1.11 otherwise treat that GET
+  route as HEAD-capable; the dedicated empty-body HEAD handler stays
+  public-only.
 - The replace-crawler canary accepts `assets.thumbnail` on hosted search
   results. From 2026-11-12 the daily check failed because items in the Nepal
   GEC example that have a baked preview also carry that key, which is not a

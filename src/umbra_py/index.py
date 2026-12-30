@@ -4175,7 +4175,20 @@ def _sweep_old_rtree_temps(dest: Path) -> None:
 
 
 def _fsync_path(path: Path, *, directory: bool = False) -> None:
-    flags = os.O_RDONLY | (os.O_DIRECTORY if directory else 0)
+    """Flush ``path`` to stable storage.
+
+    Windows ``FlushFileBuffers`` rejects a read-only handle with
+    ``OSError: [Errno 9] Bad file descriptor``, so a file is opened
+    read-write there. Directory fsync is POSIX-only: Windows cannot
+    ``os.open`` a directory, and ``os.O_DIRECTORY`` is absent.
+    """
+    if directory:
+        if os.name == "nt" or not hasattr(os, "O_DIRECTORY"):
+            return
+        flags = os.O_RDONLY | os.O_DIRECTORY
+    else:
+        # A read-only fd is enough for POSIX fsync. Windows needs write access.
+        flags = os.O_RDWR if os.name == "nt" else os.O_RDONLY
     fd = os.open(path, flags)
     try:
         os.fsync(fd)

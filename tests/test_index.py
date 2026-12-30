@@ -381,6 +381,16 @@ def test_snapshot_etag_keeps_the_rtree_when_only_file_stat_changes(tmp_path):
         assert _same_either_way(idx, bbox=(0, 0, 1, 1), product_types=["GEC"]) == ["a"]
 
 
+def test_fsync_path_flushes_a_written_sidecar_temp(tmp_path):
+    """Windows fsync fails with EBADF on a read-only handle; the R-tree build uses this."""
+    from umbra_py.index import _fsync_path
+
+    path = tmp_path / "catalog.rtree.db.tmp"
+    path.write_bytes(b"rtree")
+    _fsync_path(path)
+    _fsync_path(tmp_path, directory=True)
+
+
 def test_rtree_build_failure_leaves_no_half_written_sidecar(tmp_path, monkeypatch):
     import os
 
@@ -1134,7 +1144,7 @@ def test_cli_map_local_reads_index_without_walking_s3(tmp_path, monkeypatch):
         cli_mod.cli, ["map", "--local", "--index-db", db, "--out", str(out)]
     )
     assert result.exit_code == 0, result.output
-    text = out.read_text()
+    text = out.read_text(encoding="utf-8")
     assert '"a"' in text and '"b"' in text
     assert "Wrote 2 footprint(s)" in result.output
 
@@ -1174,7 +1184,7 @@ def test_cli_gallery_local_reads_index(tmp_path, monkeypatch):
     )
     assert result.exit_code == 0, result.output
     assert "Wrote gallery of 2 acquisition(s)" in result.output
-    assert "data:image/png;base64,Z" in out.read_text()
+    assert "data:image/png;base64,Z" in out.read_text(encoding="utf-8")
 
 
 def test_cli_gallery_local_uses_baked_thumbnails(tmp_path, monkeypatch):
@@ -1206,7 +1216,7 @@ def test_cli_gallery_local_uses_baked_thumbnails(tmp_path, monkeypatch):
     )
     assert result.exit_code == 0, result.output
     assert "from baked thumbnails" in result.output
-    text = out.read_text()
+    text = out.read_text(encoding="utf-8")
     assert viz_mod._png_data_uri(b"\x89PNG-a") in text
     assert viz_mod._png_data_uri(b"\x89PNG-b") in text
 

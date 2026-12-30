@@ -88,7 +88,7 @@ def write_geojson(
     fc = items_to_featurecollection(items)
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(json.dumps(fc, indent=indent))
+    dest.write_text(json.dumps(fc, indent=indent), encoding="utf-8")
     return dest
 
 
