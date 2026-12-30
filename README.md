@@ -55,6 +55,7 @@ pip install "umbra-py[all]"       # convert + load + viz + export
 
 Python 3.10+. Other extras (`dask`, `serve`, `mcp`, `ai`, `langchain`,
 `llamaindex`) are listed in the [install guide](https://umbra-py.space/install/).
+On Windows, the core install is pure Python, and the core test suite runs on Windows in CI.
 
 ## Five minutes to a scene
 
