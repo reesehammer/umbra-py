@@ -323,7 +323,7 @@ def test_ro_uri_quotes_hash_and_percent(tmp_path):
 
 @pytest.mark.skipif(not PUBLISHED.exists(), reason="published catalog.db was not downloaded")
 def test_published_catalog_db_passes_defensive_validation():
-    conn = sqlite3.connect(f"file:{PUBLISHED}?mode=ro", uri=True)
+    conn = sqlite3.connect(_sqlite_ro_uri(PUBLISHED), uri=True)
     try:
         published = {
             (row[0], row[1]) for row in conn.execute("SELECT type, name FROM sqlite_master")

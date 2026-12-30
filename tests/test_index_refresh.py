@@ -7,6 +7,7 @@ fetch only when no file existed, so the API stayed on its first snapshot.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import shutil
 import sqlite3
@@ -623,6 +624,10 @@ def test_cleanup_checkpoints_the_live_wal_instead_of_deleting_it(tmp_path):
 
 
 @responses.activate
+@pytest.mark.skipif(
+    importlib.util.find_spec("fcntl") is None,
+    reason="Windows has no fcntl; _refresh_lock is a documented no-op and creates no lock file",
+)
 def test_cleanup_never_touches_a_refresh_in_progress(tmp_path):
     dest = tmp_path / "catalog.db"
     part = tmp_path / "catalog.db.next.part"
@@ -772,10 +777,11 @@ def test_atomic_merge_applies_the_sidecar_and_records_its_snapshot(tmp_path):
     assert _thumb(db) == b"one" and _thumbs_count(db) == 3
     with CatalogIndex(db) as idx:
         assert idx.get_meta(THUMBS_SNAPSHOT_META_KEY) == "t1"
-    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("catalog.db")) == [
-        "catalog.db",
-        "catalog.db.lock",
-    ]
+    leftover = sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("catalog.db"))
+    expected = ["catalog.db"]
+    if importlib.util.find_spec("fcntl") is not None:
+        expected.append("catalog.db.lock")
+    assert leftover == expected
 
 
 def test_in_place_import_rolls_back_a_merge_that_fails_part_way(tmp_path):

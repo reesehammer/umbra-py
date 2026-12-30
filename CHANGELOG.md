@@ -10,6 +10,21 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
 ## [Unreleased]
 
 ### Fixed
+- Read-only SQLite opens build a `file:` URI that Windows can parse
+  (`file:///C:/Users/me/catalog.db?mode=ro`), including paths with spaces,
+  `#`, `?`, or `%`. UNC paths use an empty authority
+  (`file:////server/share/catalog.db`). Thumbnail sidecar counts, thumbnail
+  merges, and the search R-tree attach use the same URI, so a drive-letter
+  path no longer becomes `file:C%3A/...`.
+- The search R-tree sidecar builds on Windows. Flushing the temp file no
+  longer fails with `[Errno 9] Bad file descriptor`.
+- Showcase, gallery, demo, and PMTiles HTML pages are written as UTF-8, so
+  Windows no longer raises `UnicodeEncodeError` on the map and gallery
+  symbols those pages contain.
+- Local `umbra serve` still answers `HEAD /artifacts/thumbnail/{id}.png`
+  with HTTP 405. FastAPI 0.170 / Starlette 1.11 otherwise treat that GET
+  route as HEAD-capable; the dedicated empty-body HEAD handler stays
+  public-only.
 - The replace-crawler canary accepts `assets.thumbnail` on hosted search
   results. From 2026-11-12 the daily check failed because items in the Nepal
   GEC example that have a baked preview also carry that key, which is not a
@@ -20,6 +35,7 @@ rationale lives in the PR; pre-0.1.0 development history lives in git.
 - An unknown or revoked `Bearer umbra_` key on the hosted API spends the anonymous per-IP limit before HTTP 401. A key database that cannot be read leaves anonymous traffic, `/healthz`, and `/livez` up; a keyed request and `POST /keys` return HTTP 503. `umbra keys revoke --created` reports an error when that timestamp matches more than one active key.
 
 ### Added
+- CI runs the core offline test suite on Windows (Python 3.12, no native GIS extras). The install guide and README note that the core Windows install is pure Python and that this suite is tested in CI on Windows.
 - Hosted API keys are easier to find. The public STAC landing page says anonymous use is limited and a free key raises that limit, and it links to the [API keys](https://umbra-py.space/hosted-limits/#api-keys) docs and `POST /keys`. Anonymous HTTP 429 responses, and anonymous responses whose `X-RateLimit-Remaining` is at or below 4 (one quarter of the burst of 16), send that docs URL as `Link: rel="help"` beside the existing license link. `GET /keys` explains how to `POST` for a key. The umbra-py client, `umbra keys request`, and the hosted MCP smoke check include `umbra keys request --email` when the hosted API returns 429.
 - Documentation now records GEC geolocation bounds, static STAC coverage versus the weekly parquet, a user-side rasterio shift recipe, a stem-to-scene manifest recipe, UniSAR-7M / DINOSAR, and that `to_stack` resamples onto a shared grid. Convert help no longer describes DEM+geoid placement as survey-grade.
 - `umbra serve --public` writes one `http_request` JSON line per request. A valid, active API key adds `key_id` (the same 12 hex digits as `umbra keys export`) on that line and on `stac_search`, `mcp_request`, and `mcp_tool`. Anonymous requests and HTTP 401s (unknown, revoked, or malformed keys) omit `key_id`. The token and the email are not logged.

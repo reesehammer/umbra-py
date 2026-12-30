@@ -18,16 +18,27 @@ rebuilt on a weekly cadence. Open data is a curated, sparse site list, not
 global recent imagery, so the newest acquisition in the index lags the
 calendar and a search for the last few days is often empty. `GET /healthz`
 reports `built_at` and `items`. The collection's temporal extent is the same
-window. On 2026-11-23 the API was serving the snapshot built 2026-11-16:
-17,230 items, acquisitions from 2023-01-16 through 2026-11-12, 14,400 of
-them with a baked thumbnail.
+window. On 2026-12-28 the published snapshot was built 2026-12-28:
+17,321 items (11,817 unique captures), acquisitions from 2023-01-16 through
+2026-12-14.
+
+A local index can be fresher than that weekly snapshot. `umbra index fetch`
+downloads the published `catalog.db`. `umbra index update` then re-walks
+only recent acquisitions already past the newest indexed date (minus
+`--overlap-days`, default 1). `umbra index build` walks the archive, or a
+slice scoped with `--area` / `--bbox` / `--place` / `--start` / `--end`.
 
 **Weekly rebuild.** The
 [Publish catalog index](https://github.com/reesehammer/umbra-py/actions/workflows/publish-index.yml)
-workflow runs Mondays at 06:17 UTC and replaces the rolling GitHub release
+workflow is scheduled Mondays at 06:17 UTC and replaces the rolling GitHub
+release
 [`catalog-index`](https://github.com/reesehammer/umbra-py/releases/tag/catalog-index).
-That release holds `catalog.db`, `umbra-open-data.parquet`, the validation
-report, and `coverage.json`.
+GitHub scheduled runs can start hours after that cron. That release holds
+`catalog.db`, `umbra-open-data.parquet`, the validation report,
+`coverage.json`, and
+[`catalog.sha256`](https://github.com/reesehammer/umbra-py/releases/download/catalog-index/catalog.sha256).
+`umbra index fetch` checks `catalog.db` against that GNU `sha256sum`
+manifest when it is present.
 
 **Validation.** `umbra index build` drops rows that cannot be published:
 duplicate ids (latest `updated`, otherwise datetime, then the most assets),
@@ -35,17 +46,18 @@ a datetime before 2018-01-01 or more than a day ahead, a missing or invalid
 footprint, no public HTTPS asset href, or any href into the private
 `prod-prod-processed` bucket. The dropped rows are
 [`index-validation.json`](https://github.com/reesehammer/umbra-py/releases/download/catalog-index/index-validation.json)
-on the release. The 2026-11-16 report kept 17,230 rows, quarantined 8, dropped
-747 duplicate ids, and recorded no remaining violations.
+on the release. The 2026-12-28 report kept 17,321 rows, quarantined 8
+(future datetime), dropped 748 duplicate ids, and recorded no remaining
+violations.
 
 **Coverage.**
 [`coverage.json`](https://github.com/reesehammer/umbra-py/releases/download/catalog-index/coverage.json)
 measures the bucket against the index, by prefix (`sar-data/tasks/`,
 `sar-data/task-data/`, `open-data/`), sidecar layout, and product. The
-2026-11-16 report indexes 17,230 of 17,994 bucket acquisitions (`pct`
-95.75). `pct_indexable` is 100.0: 17,985 have a sidecar, 755 of those are
-omitted as quarantined rows or duplicate ids, and the other 17,230 are
-indexed. The missing list is empty.
+2026-12-28 report indexes 17,321 of 18,086 bucket acquisitions (`pct`
+95.77). `pct_indexable` is 100.0: 18,077 have a sidecar, 756 of those are
+omitted as quarantined rows or duplicate ids (`accounted` 756), and the
+other 17,321 are indexed. The missing list is empty.
 
 `/healthz` `built_at` and the release notes are the live copy of these
 numbers. The dates above are the snapshot this page was checked against.

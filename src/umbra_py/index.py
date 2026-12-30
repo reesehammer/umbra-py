@@ -357,7 +357,7 @@ def thumbs_pending(path: str | os.PathLike) -> bool:
     db = Path(path)
     if not db.exists():
         return False
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    conn = sqlite3.connect(_sqlite_ro_uri(db), uri=True)
     try:
         try:
             row = conn.execute(
@@ -1474,7 +1474,7 @@ def refresh_thumbnails_from_release(
 
 def _apply_thumbnails(conn: sqlite3.Connection, source: Path, *, overwrite: bool) -> int:
     """Run :meth:`CatalogIndex.import_thumbnails`' UPDATEs on ``conn``; no commit."""
-    side = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    side = sqlite3.connect(_sqlite_ro_uri(source), uri=True)
     try:
         try:
             columns = {row[1] for row in side.execute("PRAGMA table_info(thumbnails)")}
@@ -1542,9 +1542,9 @@ def _merge_growth(dest: Path, source: Path, *, overwrite: bool) -> tuple[int | N
     blob I/O. Falls back to ``(None, sidecar file size)`` if the query fails.
     """
     try:
-        conn = sqlite3.connect(f"file:{dest}?mode=ro", uri=True)
+        conn = sqlite3.connect(_sqlite_ro_uri(dest), uri=True)
         try:
-            conn.execute("ATTACH DATABASE ? AS side", (f"file:{source}?mode=ro",))
+            conn.execute("ATTACH DATABASE ? AS side", (_sqlite_ro_uri(source),))
             columns = {row[1] for row in conn.execute("PRAGMA side.table_info(thumbnails)")}
             size = "s.size" if "size" in columns else "NULL"
             asset = "s.asset" if "asset" in columns else "NULL"
@@ -1907,15 +1907,35 @@ def asset_name_error_text(exc: CatalogError) -> str:
     return str(exc)
 
 
-def _sqlite_ro_uri(path: Path) -> str:
+def _sqlite_file_uri_from_as_uri(uri: str) -> str:
+    """Rewrite a ``Path.as_uri()`` result for SQLite's URI parser.
+
+    SQLite accepts only an empty authority, so a UNC URI
+    ``file://server/share/...`` becomes ``file:////server/share/...``.
+    """
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        authority = uri.removeprefix("file://").split("/", 1)[0]
+        if authority:
+            return "file:////" + uri.removeprefix("file://")
+    return uri
+
+
+def _sqlite_file_uri(path: str | os.PathLike) -> str:
+    """RFC 8089 ``file:`` URI for ``path``, rewritten for SQLite's URI parser.
+
+    ``Path.absolute().as_uri()`` keeps Windows drive letters and does not follow
+    mapped drives onto UNC. ``#``, ``?``, ``%``, and spaces are percent-encoded.
+    """
+    return _sqlite_file_uri_from_as_uri(Path(path).absolute().as_uri())
+
+
+def _sqlite_ro_uri(path: str | os.PathLike) -> str:
     """SQLite URI that opens ``path`` with ``mode=ro``.
 
-    ``quote`` percent-encodes ``#`` and ``%``, so a snapshot path that contains
-    either still opens. The connection cannot create the file or write it. A
-    later ``INSERT`` / ``UPDATE`` raises ``sqlite3.OperationalError`` rather
-    than persisting.
+    The connection cannot create the file or write it. A later ``INSERT`` /
+    ``UPDATE`` raises ``sqlite3.OperationalError`` rather than persisting.
     """
-    return f"file:{quote(path.as_posix(), safe='/')}?mode=ro"
+    return f"{_sqlite_file_uri(path)}?mode=ro"
 
 
 def _baked_thumbnail_row(conn: sqlite3.Connection, item_id: str) -> tuple[Any, ...] | None:
@@ -4155,7 +4175,20 @@ def _sweep_old_rtree_temps(dest: Path) -> None:
 
 
 def _fsync_path(path: Path, *, directory: bool = False) -> None:
-    flags = os.O_RDONLY | (os.O_DIRECTORY if directory else 0)
+    """Flush ``path`` to stable storage.
+
+    Windows ``FlushFileBuffers`` rejects a read-only handle with
+    ``OSError: [Errno 9] Bad file descriptor``, so a file is opened
+    read-write there. Directory fsync is POSIX-only: Windows cannot
+    ``os.open`` a directory, and ``os.O_DIRECTORY`` is absent.
+    """
+    if directory:
+        if os.name == "nt" or not hasattr(os, "O_DIRECTORY"):
+            return
+        flags = os.O_RDONLY | os.O_DIRECTORY
+    else:
+        # A read-only fd is enough for POSIX fsync. Windows needs write access.
+        flags = os.O_RDWR if os.name == "nt" else os.O_RDONLY
     fd = os.open(path, flags)
     try:
         os.fsync(fd)
@@ -4175,7 +4208,7 @@ def _write_rtree_file(catalog: Path, dest: Path) -> int:
     os.close(fd)
     tmp = Path(tmp_name)
     try:
-        conn = sqlite3.connect(tmp)
+        conn = sqlite3.connect(tmp, uri=True)
         try:
             conn.execute("PRAGMA journal_mode = OFF")
             conn.execute("PRAGMA synchronous = OFF")

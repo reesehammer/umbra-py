@@ -20,7 +20,8 @@ nothing installed.
 · **Showcase:** [browse the archive in the browser](https://umbra-py.space/showcase/)
 (no install)
 · **Already listing the bucket?** [Replace your crawler](https://umbra-py.space/replace-crawler/)
-(HTTP, `pystac-client`, or DuckDB over the weekly Parquet)
+(HTTP, `pystac-client`, or DuckDB over the weekly Parquet; index provenance,
+coverage, validation, and freshness)
 
 > **Status:** v0.1.4. Discovery, download, xarray loading,
 > SICD → geocoded COG, change/timescan composites, chips, a STAC API
@@ -54,6 +55,7 @@ pip install "umbra-py[all]"       # convert + load + viz + export
 
 Python 3.10+. Other extras (`dask`, `serve`, `mcp`, `ai`, `langchain`,
 `llamaindex`) are listed in the [install guide](https://umbra-py.space/install/).
+On Windows, the core install is pure Python, and the core test suite runs on Windows in CI.
 
 ## Five minutes to a scene
 

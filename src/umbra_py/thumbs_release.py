@@ -466,8 +466,10 @@ def sqlite_preview_count(path: str | os.PathLike) -> int | None:
     is ``None`` — the caller cannot treat that as zero previews. Zero is a
     real count of an empty ``thumbnails`` table.
     """
+    from .index import _sqlite_ro_uri  # noqa: PLC0415
+
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True)
         try:
             row = conn.execute("SELECT COUNT(*) FROM thumbnails").fetchone()
         finally:
@@ -488,8 +490,10 @@ def indexed_preview_count(sidecar: str | os.PathLike, index_path: str | os.PathL
     or ``index_path`` could not be read — not zero previews. Zero means none of
     the rows match.
     """
+    from .index import _sqlite_ro_uri  # noqa: PLC0415
+
     try:
-        conn = sqlite3.connect(f"file:{sidecar}?mode=ro", uri=True)
+        conn = sqlite3.connect(_sqlite_ro_uri(sidecar), uri=True)
         try:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(thumbnails)")}
             clauses: list[str] = []
@@ -499,7 +503,7 @@ def indexed_preview_count(sidecar: str | os.PathLike, index_path: str | os.PathL
                 clauses.append("t.href IN (SELECT href FROM idx.items)")
             if not clauses:
                 return None
-            conn.execute("ATTACH DATABASE ? AS idx", (f"file:{index_path}?mode=ro",))
+            conn.execute("ATTACH DATABASE ? AS idx", (_sqlite_ro_uri(index_path),))
             row = conn.execute(
                 f"SELECT COUNT(*) FROM thumbnails AS t WHERE {' OR '.join(clauses)}"
             ).fetchone()

@@ -42,7 +42,7 @@ SCHEMA_PATHS = sorted(SCHEMA_DIR.glob("*.schema.json"))
 
 
 def _load(name: str) -> dict:
-    return json.loads((SCHEMA_DIR / name).read_text())
+    return json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))
 
 
 def _validator(name: str):
@@ -73,27 +73,27 @@ def test_the_suite_is_not_empty():
 
 @pytest.mark.parametrize("path", SCHEMA_PATHS, ids=lambda p: p.name)
 def test_every_schema_is_a_valid_2020_12_schema(path):
-    jsonschema.Draft202012Validator.check_schema(json.loads(path.read_text()))
+    jsonschema.Draft202012Validator.check_schema(json.loads(path.read_text(encoding="utf-8")))
 
 
 @pytest.mark.parametrize("path", SCHEMA_PATHS, ids=lambda p: p.name)
 def test_every_schema_id_ends_in_its_own_filename(path):
     # The `$id` is what a cross-file `$ref` resolves against, so a stale one
     # silently points a reference at the wrong document.
-    assert json.loads(path.read_text())["$id"].endswith(f"/{path.name}")
+    assert json.loads(path.read_text(encoding="utf-8"))["$id"].endswith(f"/{path.name}")
 
 
 @pytest.mark.parametrize("path", SCHEMA_PATHS, ids=lambda p: p.name)
 def test_every_schema_is_listed_in_the_readme(path):
     # The README table is how a reader finds a schema at all; an unlisted one is
     # a contract nobody knows exists.
-    assert path.name in (SCHEMA_DIR / "README.md").read_text()
+    assert path.name in (SCHEMA_DIR / "README.md").read_text(encoding="utf-8")
 
 
 def test_the_readme_lists_no_schema_that_is_gone():
     import re
 
-    readme = (SCHEMA_DIR / "README.md").read_text()
+    readme = (SCHEMA_DIR / "README.md").read_text(encoding="utf-8")
     named = set(re.findall(r"[\w.-]+\.schema\.json", readme))
     assert named == {path.name for path in SCHEMA_PATHS}
 
@@ -165,7 +165,7 @@ def _example_failures(schema, registry):
 
 @pytest.mark.parametrize("path", SCHEMA_PATHS, ids=lambda p: p.name)
 def test_every_example_validates_against_its_own_schema(path):
-    schema = json.loads(path.read_text())
+    schema = json.loads(path.read_text(encoding="utf-8"))
     failures = _example_failures(schema, _registry())
     assert not failures, f"{path.name}:\n" + "\n".join(failures)
 
@@ -694,7 +694,7 @@ def test_every_chip_manifest_record_validates(tmp_path):
     pytest.importorskip("rasterio")
 
     dataset = _chip_run(tmp_path)
-    lines = Path(dataset.manifest_path).read_text().strip().splitlines()
+    lines = Path(dataset.manifest_path).read_text(encoding="utf-8").strip().splitlines()
 
     assert len(lines) == dataset.chip_count == 4
     for line in lines:
@@ -708,7 +708,7 @@ def test_a_geojson_manifests_feature_properties_are_the_same_record(tmp_path):
     pytest.importorskip("rasterio")
 
     dataset = _chip_run(tmp_path, manifest="manifest.geojson")
-    collection = json.loads(Path(dataset.manifest_path).read_text())
+    collection = json.loads(Path(dataset.manifest_path).read_text(encoding="utf-8"))
 
     assert collection["type"] == "FeatureCollection"
     for feature in collection["features"]:
@@ -820,7 +820,7 @@ def test_every_skipped_sidecar_line_validates(tmp_path):
     pytest.importorskip("rasterio")
 
     dataset = _converted_run(tmp_path, refuse={"acq-b"})
-    lines = Path(dataset.skipped_path).read_text().strip().splitlines()
+    lines = Path(dataset.skipped_path).read_text(encoding="utf-8").strip().splitlines()
 
     assert len(lines) == 1
     for line in lines:
@@ -1348,7 +1348,7 @@ def test_the_accessor_loads_each_schema_by_either_name(path):
     from umbra_py import schemas
 
     stem = path.name[: -len(schemas.SCHEMA_SUFFIX)]
-    committed = json.loads(path.read_text())
+    committed = json.loads(path.read_text(encoding="utf-8"))
     assert schemas.load_schema(stem) == committed
     assert schemas.load_schema(path.name) == committed
 
@@ -1383,7 +1383,7 @@ def test_the_packaged_copy_wins_over_the_checkout(tmp_path, monkeypatch):
 
     packaged = tmp_path / schemas.PACKAGE_DATA_DIR
     packaged.mkdir()
-    (packaged / "stack-stats.schema.json").write_text('{"title": "packaged"}')
+    (packaged / "stack-stats.schema.json").write_text('{"title": "packaged"}', encoding="utf-8")
     monkeypatch.setattr(schemas, "_candidate_dirs", lambda: (packaged, SCHEMA_DIR))
 
     assert schemas.schema_dir() == packaged
@@ -1459,6 +1459,8 @@ def test_the_wheel_ships_the_schemas_where_the_accessor_looks():
 
     from umbra_py import schemas
 
-    pyproject = tomllib.loads((SCHEMA_DIR.parents[1] / "pyproject.toml").read_text())
+    pyproject = tomllib.loads(
+        (SCHEMA_DIR.parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    )
     force_include = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
     assert force_include == {"docs/schemas": f"umbra_py/{schemas.PACKAGE_DATA_DIR}"}

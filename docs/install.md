@@ -1,8 +1,8 @@
 # Install
 
-`umbra-py` keeps its core dependency footprint tiny (just `requests` and
-`click`) and ships every heavy capability behind an optional **extra**. Install
-only what you need.
+`umbra-py` keeps its core dependency footprint tiny (`requests`, `click`,
+and `defusedxml`) and ships every heavy capability behind an optional
+**extra**. Install only what you need.
 
 ```bash
 pip install umbra-py              # core: search + download + metadata
@@ -20,6 +20,12 @@ pip install "umbra-py[all]"       # convert + load + viz + export together
 ```
 
 Requires **Python 3.10+**.
+
+On Windows, core `pip install umbra-py` (search, download, and the local
+index) is pure Python: `requests`, `click`, and `defusedxml`. The default
+index path is `%USERPROFILE%\.cache\umbra-py\catalog.db` unless
+`UMBRA_INDEX_DB` or `XDG_CACHE_HOME` is set. The core test suite is tested
+in CI on Windows.
 
 ## Choosing extras
 

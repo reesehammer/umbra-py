@@ -148,9 +148,9 @@ def test_assemble_writes_all_three_and_copies_pmtiles(tmp_path):
         assert (out / name).exists(), name
     # The basemap is copied in, and the viewer references it by name (relocatable).
     assert (out / "catalog.pmtiles").read_bytes()[:7] == b"PMTiles"
-    assert "catalog.pmtiles" in (out / "map.html").read_text()
+    assert "catalog.pmtiles" in (out / "map.html").read_text(encoding="utf-8")
     # The landing page links both artifacts and reports the item count.
-    idx = index.read_text()
+    idx = index.read_text(encoding="utf-8")
     assert 'href="map.html"' in idx and 'href="explore.html"' in idx
     assert "2 acquisitions" in idx
 
@@ -163,7 +163,7 @@ def test_assemble_map_only(tmp_path):
 
     assert (out / "map.html").exists() and (out / "catalog.pmtiles").exists()
     assert not (out / "explore.html").exists()
-    idx = (out / "index.html").read_text()
+    idx = (out / "index.html").read_text(encoding="utf-8")
     assert 'href="map.html"' in idx and 'href="explore.html"' not in idx
 
 
@@ -174,7 +174,7 @@ def test_assemble_explore_only(tmp_path):
     assert (out / "explore.html").exists()
     assert not (out / "map.html").exists()
     assert not list(out.glob("*.pmtiles"))
-    idx = (out / "index.html").read_text()
+    idx = (out / "index.html").read_text(encoding="utf-8")
     assert 'href="explore.html"' in idx and 'href="map.html"' not in idx
 
 
@@ -194,7 +194,7 @@ def test_assemble_tolerates_pmtiles_already_in_dest(tmp_path):
 def test_assemble_forwards_demo_kwargs(tmp_path):
     out = tmp_path / "site"
     showcase.assemble_showcase(out, items=[_item()], demo_kwargs={"subtitle": "Utah beet pilers"})
-    assert "Utah beet pilers" in (out / "explore.html").read_text()
+    assert "Utah beet pilers" in (out / "explore.html").read_text(encoding="utf-8")
 
 
 # --- CLI ------------------------------------------------------------------
@@ -595,7 +595,7 @@ def test_assemble_renders_featured_with_injected_renderer(tmp_path):
     ]
     assert [n for n, _ in rendered] == [3, 2]
 
-    idx = (out / "index.html").read_text()
+    idx = (out / "index.html").read_text(encoding="utf-8")
     assert "What SAR change looks like" in idx
     assert 'src="featured/alpha.png"' in idx
     assert "Centerfield, Utah" in idx  # baked place label, not the task codename
@@ -613,7 +613,7 @@ def test_assemble_featured_three_frames_caption(tmp_path):
         featured_frames=3,
         featured_renderer=lambda items, dest: dest.write_bytes(b"\x89PNG"),
     )
-    idx = (out / "index.html").read_text()
+    idx = (out / "index.html").read_text(encoding="utf-8")
     assert "3 passes" in idx
     assert "earliest = red, middle = green, latest = blue" in idx
 
@@ -634,7 +634,7 @@ def test_assemble_featured_skips_a_failed_render(tmp_path):
         showcase.assemble_showcase(out, featured_sites=sites, featured_renderer=flaky)
 
     assert [p.name for p in (out / "featured").glob("*.png")] == ["alpha.png"]
-    idx = (out / "index.html").read_text()
+    idx = (out / "index.html").read_text(encoding="utf-8")
     assert 'src="featured/alpha.png"' in idx
     assert "bravo.png" not in idx
 
@@ -646,7 +646,7 @@ def test_assemble_featured_drops_a_silent_no_op_renderer(tmp_path):
     showcase.assemble_showcase(
         out, items=[_item()], featured_sites=sites, featured_renderer=lambda items, dest: None
     )
-    assert "What SAR change looks like" not in (out / "index.html").read_text()
+    assert "What SAR change looks like" not in (out / "index.html").read_text(encoding="utf-8")
 
 
 def test_assemble_without_featured_writes_no_directory(tmp_path):
@@ -685,9 +685,9 @@ def test_assemble_bakes_featured_narration_with_injected_narrator(tmp_path):
     assert sidecar.exists()
     import json as _json
 
-    assert _json.loads(sidecar.read_text())["summary"].startswith("The northeast")
+    assert _json.loads(sidecar.read_text(encoding="utf-8"))["summary"].startswith("The northeast")
 
-    idx = (out / "index.html").read_text()
+    idx = (out / "index.html").read_text(encoding="utf-8")
     assert "AI reading" in idx
     assert "The northeast brightened" in idx
     # The tile links to the full sidecar with the numbers it cites.
@@ -706,7 +706,7 @@ def test_assemble_featured_narration_none_leaves_tile_unchanged(tmp_path):
         featured_narrator=lambda items: None,
     )
     assert not (out / "featured" / "alpha.narration.json").exists()
-    idx = (out / "index.html").read_text()
+    idx = (out / "index.html").read_text(encoding="utf-8")
     assert "AI reading" not in idx
     assert 'src="featured/alpha.png"' in idx  # the picture is still there
 
@@ -727,7 +727,7 @@ def test_assemble_featured_narration_failure_is_nonfatal(tmp_path):
             featured_narrator=boom,
         )
     assert not (out / "featured" / "alpha.narration.json").exists()
-    idx = (out / "index.html").read_text()
+    idx = (out / "index.html").read_text(encoding="utf-8")
     assert 'src="featured/alpha.png"' in idx
     assert "AI reading" not in idx
 
@@ -801,7 +801,7 @@ def test_cli_showcase_featured_auto_selects(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert [p.name for p in (out / "featured").glob("*.png")] == ["alpha.png"]
     assert "featured/ (1 change artifacts)" in result.output
-    assert "What SAR change looks like" in (out / "index.html").read_text()
+    assert "What SAR change looks like" in (out / "index.html").read_text(encoding="utf-8")
 
 
 def test_cli_showcase_featured_area_curates(tmp_path, monkeypatch):
@@ -856,7 +856,7 @@ def test_cli_showcase_featured_zero_never_gathers_a_pool(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert len(calls) == 1  # the explorer's gather only
     assert not (out / "featured").exists()
-    assert "What SAR change looks like" not in (out / "index.html").read_text()
+    assert "What SAR change looks like" not in (out / "index.html").read_text(encoding="utf-8")
 
 
 def test_cli_showcase_rejects_negative_featured(tmp_path):
@@ -896,7 +896,7 @@ def test_cli_showcase_narrate_bakes_readings(tmp_path, monkeypatch):
     )
     assert result.exit_code == 0, result.output
     assert (out / "featured" / "alpha.narration.json").exists()
-    assert "AI reading" in (out / "index.html").read_text()
+    assert "AI reading" in (out / "index.html").read_text(encoding="utf-8")
 
 
 def test_cli_showcase_narrate_without_a_key_skips_but_builds(tmp_path, monkeypatch):
@@ -1010,13 +1010,13 @@ def test_assemble_unified_writes_one_explorer_over_the_archive(tmp_path):
     index = showcase.assemble_showcase(out, pmtiles_path=archive, unified=True)
 
     assert not (out / "map.html").exists()
-    explore = (out / "explore.html").read_text()
+    explore = (out / "explore.html").read_text(encoding="utf-8")
     # The archive is copied in beside the page, which references it by name.
     assert (out / "catalog.pmtiles").read_bytes()[:7] == b"PMTiles"
     assert "'pmtiles://' + CFG.pmtilesUrl" in explore
     assert '"pmtilesUrl":"catalog.pmtiles"' in explore
 
-    page = index.read_text()
+    page = index.read_text(encoding="utf-8")
     assert "Explore the whole archive" in page
     assert "explore.html" in page
     assert "map.html" not in page
@@ -1032,10 +1032,10 @@ def test_assemble_unified_ignores_a_gathered_slice(tmp_path):
     index = showcase.assemble_showcase(
         out, items=[_item("a"), _item("b", -111.0, 40.0)], pmtiles_path=archive, unified=True
     )
-    page = index.read_text()
+    page = index.read_text(encoding="utf-8")
     assert "2 acquisitions" not in page
     # ...and the slice is not embedded in the explorer either.
-    assert '"features"' not in (out / "explore.html").read_text()
+    assert '"features"' not in (out / "explore.html").read_text(encoding="utf-8")
 
 
 def test_assemble_unified_requires_an_archive(tmp_path):
@@ -1120,7 +1120,7 @@ def test_assemble_featured_timescan_view(tmp_path):
     )
 
     assert [p.name for p in (out / "featured").glob("*.png")] == ["alpha.png"]
-    idx = (out / "index.html").read_text()
+    idx = (out / "index.html").read_text(encoding="utf-8")
     assert "What a whole time series looks like" in idx
     assert 'src="featured/alpha.png"' in idx
     assert 'alt="SAR timescan composite of Alpha"' in idx
@@ -1143,7 +1143,7 @@ def test_assemble_featured_swipe_view(tmp_path):
     )
 
     assert [p.name for p in (out / "featured").glob("*")] == ["alpha.html"]
-    idx = (out / "index.html").read_text()
+    idx = (out / "index.html").read_text(encoding="utf-8")
     assert "Sweep between two passes" in idx
     assert 'class="shot shot--page"' in idx
     assert 'href="featured/alpha.html"' in idx
@@ -1229,7 +1229,7 @@ def test_cli_showcase_featured_view_timescan_needs_three_passes(tmp_path, monkey
     assert result.exit_code == 0, result.output
     assert [p.name for p in (out / "featured").glob("*.png")] == ["alpha.png"]
     assert "featured/ (1 timescan artifacts)" in result.output
-    assert "What a whole time series looks like" in (out / "index.html").read_text()
+    assert "What a whole time series looks like" in (out / "index.html").read_text(encoding="utf-8")
 
 
 def test_cli_showcase_featured_view_swipe(tmp_path, monkeypatch):
@@ -1255,4 +1255,4 @@ def test_cli_showcase_featured_view_swipe(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert [p.name for p in (out / "featured").glob("*")] == ["alpha.html"]
     assert "featured/ (1 swipe artifacts)" in result.output
-    assert 'href="featured/alpha.html"' in (out / "index.html").read_text()
+    assert 'href="featured/alpha.html"' in (out / "index.html").read_text(encoding="utf-8")

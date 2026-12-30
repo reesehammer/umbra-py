@@ -6329,6 +6329,21 @@ def build_app(
                 """``GET`` thumbnail headers and status, with an empty body."""
                 return _thumbnail(item_id, head=True)
 
+        else:
+            # FastAPI 0.170 / Starlette 1.11 answer HEAD on a GET route with
+            # 200. Local serve stays GET-only: link checkers hit ``--public``.
+            @app.api_route(
+                thumbnail_path,
+                methods=["HEAD"],
+                include_in_schema=False,
+            )
+            def reject_local_thumbnail_head(item_id: str) -> Response:
+                raise HTTPException(
+                    status_code=405,
+                    detail="Method Not Allowed",
+                    headers={"Allow": "GET"},
+                )
+
     if artifacts:
 
         @app.get(

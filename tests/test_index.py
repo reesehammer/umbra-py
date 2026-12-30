@@ -5,7 +5,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
-from umbra_py.index import BakedPreview, CatalogIndex, default_index_path, read_baked_thumbnail
+from umbra_py.index import (
+    BakedPreview,
+    CatalogIndex,
+    _sqlite_ro_uri,
+    default_index_path,
+    read_baked_thumbnail,
+)
 from umbra_py.models import UmbraItem
 
 _BUCKET = "https://s3.us-west-2.amazonaws.com/umbra-open-data-catalog"
@@ -172,7 +178,7 @@ def test_bbox_product_search_uses_the_rtree(tmp_path):
     before = hashlib.sha256(path.read_bytes()).hexdigest()
     _prepare(path)
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
-    ro = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    ro = sqlite3.connect(_sqlite_ro_uri(path), uri=True)
     try:
         names = {row[0] for row in ro.execute("SELECT name FROM sqlite_master")}
     finally:
@@ -375,6 +381,16 @@ def test_snapshot_etag_keeps_the_rtree_when_only_file_stat_changes(tmp_path):
         assert _same_either_way(idx, bbox=(0, 0, 1, 1), product_types=["GEC"]) == ["a"]
 
 
+def test_fsync_path_flushes_a_written_sidecar_temp(tmp_path):
+    """Windows fsync fails with EBADF on a read-only handle; the R-tree build uses this."""
+    from umbra_py.index import _fsync_path
+
+    path = tmp_path / "catalog.rtree.db.tmp"
+    path.write_bytes(b"rtree")
+    _fsync_path(path)
+    _fsync_path(tmp_path, directory=True)
+
+
 def test_rtree_build_failure_leaves_no_half_written_sidecar(tmp_path, monkeypatch):
     import os
 
@@ -535,7 +551,7 @@ def test_schema_stays_v8_when_the_sidecar_is_built(tmp_path):
         idx.commit()
     assert prepare_search_index(path) is True
     assert default_rtree_path(path).is_file()
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True)
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
@@ -1128,7 +1144,7 @@ def test_cli_map_local_reads_index_without_walking_s3(tmp_path, monkeypatch):
         cli_mod.cli, ["map", "--local", "--index-db", db, "--out", str(out)]
     )
     assert result.exit_code == 0, result.output
-    text = out.read_text()
+    text = out.read_text(encoding="utf-8")
     assert '"a"' in text and '"b"' in text
     assert "Wrote 2 footprint(s)" in result.output
 
@@ -1168,7 +1184,7 @@ def test_cli_gallery_local_reads_index(tmp_path, monkeypatch):
     )
     assert result.exit_code == 0, result.output
     assert "Wrote gallery of 2 acquisition(s)" in result.output
-    assert "data:image/png;base64,Z" in out.read_text()
+    assert "data:image/png;base64,Z" in out.read_text(encoding="utf-8")
 
 
 def test_cli_gallery_local_uses_baked_thumbnails(tmp_path, monkeypatch):
@@ -1200,7 +1216,7 @@ def test_cli_gallery_local_uses_baked_thumbnails(tmp_path, monkeypatch):
     )
     assert result.exit_code == 0, result.output
     assert "from baked thumbnails" in result.output
-    text = out.read_text()
+    text = out.read_text(encoding="utf-8")
     assert viz_mod._png_data_uri(b"\x89PNG-a") in text
     assert viz_mod._png_data_uri(b"\x89PNG-b") in text
 
